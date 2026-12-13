@@ -1,4 +1,9 @@
-export type OfficerRole = 'Super Admin' | 'OIC reporting' | 'OIC roll no' | 'Verifying Officer';
+export type OfficerRole =
+  | 'Super Admin'
+  | 'OIC reporting'
+  | 'OIC spot reporting'
+  | 'OIC roll no'
+  | 'Verifying Officer';
 
 export interface OfficerCredential {
   id: string;
@@ -45,18 +50,40 @@ export const INITIAL_OFFICER_CREDENTIALS: OfficerCredential[] = [
     active: true,
     updatedAt: new Date().toISOString(),
   },
-  // Set 4: OIC Reporting (Desk 2 - Arts & Spot Admission)
+  // Set 4: OIC Reporting (Desk 2 - Arts & Humanities)
   {
     id: 'oic_rep_2',
     loginId: 'oic.reporting2@panchayatcollege.ac.in',
     password: 'Report@2026B',
     officerName: 'Prof. M. K. Meher',
-    desk: 'OIC Reporting Desk-2 (Arts & Spot Round)',
+    desk: 'OIC Reporting Desk-2 (Arts & Humanities)',
     role: 'OIC reporting',
     active: true,
     updatedAt: new Date().toISOString(),
   },
-  // Set 5: OIC Roll No (Desk 1 - Science Allotment)
+  // Set 5: OIC Spot Reporting (Desk 1 - Science & Commerce)
+  {
+    id: 'oic_spot_1',
+    loginId: 'oic.spot1@panchayatcollege.ac.in',
+    password: 'Spot@2026A',
+    officerName: 'Prof. S. P. Nayak',
+    desk: 'OIC Spot Reporting Desk-1 (Science & Commerce)',
+    role: 'OIC spot reporting',
+    active: true,
+    updatedAt: new Date().toISOString(),
+  },
+  // Set 6: OIC Spot Reporting (Desk 2 - Arts & Self-Financing)
+  {
+    id: 'oic_spot_2',
+    loginId: 'oic.spot2@panchayatcollege.ac.in',
+    password: 'Spot@2026B',
+    officerName: 'Dr. K. C. Tripathy',
+    desk: 'OIC Spot Reporting Desk-2 (Arts & Self-Financing)',
+    role: 'OIC spot reporting',
+    active: true,
+    updatedAt: new Date().toISOString(),
+  },
+  // Set 7: OIC Roll No (Desk 1 - Science Allotment)
   {
     id: 'oic_roll_1',
     loginId: 'oic.rollno1@panchayatcollege.ac.in',
@@ -67,7 +94,7 @@ export const INITIAL_OFFICER_CREDENTIALS: OfficerCredential[] = [
     active: true,
     updatedAt: new Date().toISOString(),
   },
-  // Set 6: OIC Roll No (Desk 2 - Arts & Commerce Allotment)
+  // Set 8: OIC Roll No (Desk 2 - Arts & Commerce Allotment)
   {
     id: 'oic_roll_2',
     loginId: 'oic.rollno2@panchayatcollege.ac.in',
@@ -99,10 +126,11 @@ export function getStoredOfficerCredentials(): OfficerCredential[] {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        // Ensure new VO and OIC Roll No credentials exist even if old cache had only older roles
+        // Ensure VO, OIC Roll No, and OIC Spot Reporting credentials exist even if old cache had only older roles
         const hasVO = parsed.some((c: OfficerCredential) => c.role === 'Verifying Officer');
         const hasRollNo = parsed.some((c: OfficerCredential) => c.role === 'OIC roll no');
-        if (!hasVO || !hasRollNo) {
+        const hasSpotReporting = parsed.some((c: OfficerCredential) => c.role === 'OIC spot reporting');
+        if (!hasVO || !hasRollNo || !hasSpotReporting) {
           const missing = INITIAL_OFFICER_CREDENTIALS.filter(c => !parsed.some((p: OfficerCredential) => p.id === c.id));
           const merged = [...parsed, ...missing];
           localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
@@ -155,9 +183,39 @@ export function verifyOfficerLogin(loginId: string, passwordInput: string): Offi
     const credId = cred.loginId.toLowerCase();
     const shortUsername = cred.loginId.split('@')[0].toLowerCase();
     
-    // Quick aliases: e.g. "vo1" for vo.desk1, "roll1" for oic.rollno1, "rep1" for oic.reporting1
-    const alias1 = cred.id === 'vo_desk_1' ? 'vo1' : cred.id === 'vo_desk_2' ? 'vo2' : cred.id === 'oic_roll_1' ? 'roll1' : cred.id === 'oic_roll_2' ? 'roll2' : cred.id === 'oic_rep_1' ? 'rep1' : cred.id === 'oic_rep_2' ? 'rep2' : '';
-    const aliasDesk = cred.id === 'vo_desk_1' ? 'vo.desk1' : cred.id === 'vo_desk_2' ? 'vo.desk2' : cred.id === 'oic_roll_1' ? 'oic.rollno1' : cred.id === 'oic_roll_2' ? 'oic.rollno2' : '';
+    // Quick aliases: e.g. "vo1" for vo.desk1, "roll1" for oic.rollno1, "rep1" for oic.reporting1, "spot1" for oic.spot1
+    const alias1 =
+      cred.id === 'vo_desk_1'
+        ? 'vo1'
+        : cred.id === 'vo_desk_2'
+        ? 'vo2'
+        : cred.id === 'oic_roll_1'
+        ? 'roll1'
+        : cred.id === 'oic_roll_2'
+        ? 'roll2'
+        : cred.id === 'oic_rep_1'
+        ? 'rep1'
+        : cred.id === 'oic_rep_2'
+        ? 'rep2'
+        : cred.id === 'oic_spot_1'
+        ? 'spot1'
+        : cred.id === 'oic_spot_2'
+        ? 'spot2'
+        : '';
+    const aliasDesk =
+      cred.id === 'vo_desk_1'
+        ? 'vo.desk1'
+        : cred.id === 'vo_desk_2'
+        ? 'vo.desk2'
+        : cred.id === 'oic_roll_1'
+        ? 'oic.rollno1'
+        : cred.id === 'oic_roll_2'
+        ? 'oic.rollno2'
+        : cred.id === 'oic_spot_1'
+        ? 'oic.spot1'
+        : cred.id === 'oic_spot_2'
+        ? 'oic.spot2'
+        : '';
 
     if (
       (cleanId === credId || 

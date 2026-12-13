@@ -1,7 +1,13 @@
 import React, { useState, useMemo } from 'react';
-import { MeritRecord, StreamType, RoundType } from '../types/admission';
+import { MeritRecord, StreamType, RoundType, PhaseType } from '../types/admission';
 import { exportCandidatesToExcel } from '../utils/excelParser';
 import { buildTokenMap, getStandardDateKey, getRecordTimestamp, getTokenForCandidate } from '../utils/tokenManager';
+import {
+  ADMISSION_PHASES,
+  SELECTION_ROUNDS,
+  getRecordPhase,
+  isSelectionRoundType,
+} from '../utils/phaseRoundUtils';
 import {
   Search,
   Download,
@@ -39,30 +45,57 @@ const cleanApplicantName = (name?: string) => {
 export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
   records,
 }) => {
-  const [selectedRound, setSelectedRound] = useState<RoundType>('selection_round_1');
+  const [selectedPhase, setSelectedPhase] = useState<PhaseType | 'All'>('All');
+  const [selectedRound, setSelectedRound] = useState<RoundType | 'All'>('All');
   const [selectedStream, setSelectedStream] = useState<StreamType | 'All'>('All');
   const [selectedDate, setSelectedDate] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedBarcode, setCopiedBarcode] = useState<string | null>(null);
 
+  const matchesPhaseAndRound = (r: MeritRecord) => {
+    if (!isSelectionRoundType(r.roundType)) return false;
+    if (selectedPhase !== 'All' && getRecordPhase(r) !== selectedPhase) return false;
+    if (selectedRound !== 'All' && r.roundType !== selectedRound) return false;
+    return true;
+  };
+
   const tokenMap = useMemo(() => {
-    return buildTokenMap(records, selectedRound);
+    return buildTokenMap(records, selectedRound === 'All' ? undefined : selectedRound);
   }, [records, selectedRound]);
 
   const availableDates = useMemo(() => {
     const dates = new Set<string>();
     records.forEach((r) => {
-      if (r.roundType === selectedRound && r.status === 'Reported') {
+      if (matchesPhaseAndRound(r) && r.status === 'Reported') {
         const dKey = getStandardDateKey(r);
         if (dKey) dates.add(dKey);
       }
     });
     return Array.from(dates).sort().reverse();
-  }, [records, selectedRound]);
+  }, [records, selectedPhase, selectedRound]);
+
+  const matchesSearch = (r: MeritRecord) => {
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase().trim();
+    const matchesBarcode = r.barcodeNumber.toLowerCase().includes(q);
+    const matchesName = (r.applicantName || r.name || '').toLowerCase().includes(q);
+    const matchesMobile = (r.mobileNumber || r.mobile || '').toLowerCase().includes(q);
+    const matchesEmail = (r.email || '').toLowerCase().includes(q);
+    const matchesSubject = (r.majorSubject || r.subject || '').toLowerCase().includes(q);
+    const tokenVal = getTokenForCandidate(r, tokenMap);
+    const matchesToken =
+      tokenVal > 0
+        ? `token #${tokenVal}`.includes(q) ||
+          `token ${tokenVal}`.includes(q) ||
+          `#${tokenVal}` === q ||
+          String(tokenVal) === q
+        : false;
+    return matchesBarcode || matchesName || matchesMobile || matchesEmail || matchesSubject || matchesToken;
+  };
 
   const filteredRecords = useMemo(() => {
     const list = records.filter((r) => {
-      if (r.roundType !== selectedRound) return false;
+      if (!matchesPhaseAndRound(r)) return false;
       if (r.status !== 'Reported') return false;
       if (selectedStream !== 'All' && r.stream !== selectedStream) return false;
 
@@ -71,34 +104,17 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
         if (dKey !== selectedDate) return false;
       }
 
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const matchesBarcode = r.barcodeNumber.toLowerCase().includes(q);
-        const matchesName = (r.applicantName || r.name || '').toLowerCase().includes(q);
-        const matchesMobile = (r.mobileNumber || r.mobile || '').toLowerCase().includes(q);
-        const matchesEmail = (r.email || '').toLowerCase().includes(q);
-        const matchesSubject = (r.majorSubject || r.subject || '').toLowerCase().includes(q);
-        const tokenVal = getTokenForCandidate(r, tokenMap);
-        const matchesToken =
-          tokenVal > 0
-            ? `token #${tokenVal}`.includes(q) ||
-              `token ${tokenVal}`.includes(q) ||
-              `#${tokenVal}` === q ||
-              String(tokenVal) === q
-            : false;
-        return matchesBarcode || matchesName || matchesMobile || matchesEmail || matchesSubject || matchesToken;
-      }
-      return true;
+      return matchesSearch(r);
     });
 
     return [...list].sort((a, b) => {
-      const dayA = getStandardDateKey(a);
-      const dayB = getStandardDateKey(b);
-      if (dayA !== dayB) return dayA.localeCompare(dayB);
-
       const tokenA = getTokenForCandidate(a, tokenMap) || 999999;
       const tokenB = getTokenForCandidate(b, tokenMap) || 999999;
       if (tokenA !== tokenB) return tokenA - tokenB;
+
+      const dayA = getStandardDateKey(a);
+      const dayB = getStandardDateKey(b);
+      if (dayA !== dayB) return dayA.localeCompare(dayB);
 
       const timeA = getRecordTimestamp(a);
       const timeB = getRecordTimestamp(b);
@@ -106,11 +122,11 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
 
       return (a.barcodeNumber || a.id).localeCompare(b.barcodeNumber || b.id);
     });
-  }, [records, selectedRound, selectedStream, selectedDate, searchQuery, tokenMap]);
+  }, [records, selectedPhase, selectedRound, selectedStream, selectedDate, searchQuery, tokenMap]);
 
   const verifiedCompletedRecords = useMemo(() => {
-    return records.filter((r) => {
-      if (r.roundType !== selectedRound) return false;
+    const list = records.filter((r) => {
+      if (!matchesPhaseAndRound(r)) return false;
       if (selectedStream !== 'All' && r.stream !== selectedStream) return false;
       if (selectedDate !== 'All') {
         const dKey = getStandardDateKey(r);
@@ -118,11 +134,27 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
       }
       return r.status === 'Reported & Verified';
     });
-  }, [records, selectedRound, selectedStream, selectedDate]);
+
+    return [...list].sort((a, b) => {
+      const tokenA = getTokenForCandidate(a, tokenMap) || 999999;
+      const tokenB = getTokenForCandidate(b, tokenMap) || 999999;
+      if (tokenA !== tokenB) return tokenA - tokenB;
+
+      const dayA = getStandardDateKey(a);
+      const dayB = getStandardDateKey(b);
+      if (dayA !== dayB) return dayA.localeCompare(dayB);
+
+      const timeA = getRecordTimestamp(a);
+      const timeB = getRecordTimestamp(b);
+      if (timeA !== timeB) return timeA - timeB;
+
+      return (a.barcodeNumber || a.id).localeCompare(b.barcodeNumber || b.id);
+    });
+  }, [records, selectedPhase, selectedRound, selectedStream, selectedDate, tokenMap]);
 
   const admissionCompletedRecords = useMemo(() => {
-    return records.filter((r) => {
-      if (r.roundType !== selectedRound) return false;
+    const list = records.filter((r) => {
+      if (!matchesPhaseAndRound(r)) return false;
       if (selectedStream !== 'All' && r.stream !== selectedStream) return false;
       if (selectedDate !== 'All') {
         const dKey = getStandardDateKey(r);
@@ -130,7 +162,27 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
       }
       return Boolean(r.rollNumber) || r.status === 'Admission Confirmed';
     });
-  }, [records, selectedRound, selectedStream, selectedDate]);
+
+    return [...list].sort((a, b) => {
+      const rollA = (a.rollNumber || '').trim();
+      const rollB = (b.rollNumber || '').trim();
+
+      if (rollA && rollB) {
+        const cmp = rollA.localeCompare(rollB, undefined, { numeric: true, sensitivity: 'base' });
+        if (cmp !== 0) return cmp;
+      } else if (rollA) {
+        return -1;
+      } else if (rollB) {
+        return 1;
+      }
+
+      const tokenA = getTokenForCandidate(a, tokenMap) || 999999;
+      const tokenB = getTokenForCandidate(b, tokenMap) || 999999;
+      if (tokenA !== tokenB) return tokenA - tokenB;
+
+      return (a.barcodeNumber || a.id).localeCompare(b.barcodeNumber || b.id);
+    });
+  }, [records, selectedPhase, selectedRound, selectedStream, selectedDate, tokenMap]);
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -147,20 +199,26 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
             Merit List Archive & Reporting Status
           </div>
           <h2 className="text-2xl font-bold text-snow-50 font-outfit mt-0.5">
-            Selection Rounds (Phase-I & Phase-II)
+            Selection Rounds &amp; Status (Phase I, II &amp; III)
           </h2>
           <p className="text-xs text-cobalt-100 mt-1">
-            Displaying reported applicants of current date, along with verification and admission completion logs.
+            Displaying provisionally selected students (Round I, II &amp; III), reported applicants queue, verification completed, and final admission logs across Phases I–III.
           </p>
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
           <button
-            onClick={() => exportCandidatesToExcel(filteredRecords, `Panchayat_College_${selectedRound}_Reported.xlsx`, tokenMap)}
+            onClick={() =>
+              exportCandidatesToExcel(
+                filteredRecords,
+                `Panchayat_College_${selectedPhase}_${selectedRound}_Selection_Status.xlsx`,
+                tokenMap
+              )
+            }
             className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-xs font-bold text-cobalt-950 transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
           >
             <Download className="w-3.5 h-3.5 text-cobalt-950" />
-            <span>Export Reported List (.xlsx)</span>
+            <span>Export Selection List (.xlsx)</span>
           </button>
         </div>
       </div>
@@ -168,28 +226,60 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
       {/* Filters and Search Bar (Snow White Card) */}
       <div className="bg-gradient-to-b from-snow-50 to-snow-100 border border-cobalt-200 rounded-xl p-4 space-y-4 shadow-lg">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          {/* Round Selector Tabs */}
-          <div className="flex items-center gap-1.5 p-1 bg-snow-200 rounded-lg border border-cobalt-200">
-            <button
-              onClick={() => setSelectedRound('selection_round_1')}
-              className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                selectedRound === 'selection_round_1'
-                  ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
-                  : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
-              }`}
-            >
-              Selection Round 1 (Phase-I)
-            </button>
-            <button
-              onClick={() => setSelectedRound('selection_round_2')}
-              className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                selectedRound === 'selection_round_2'
-                  ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
-                  : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
-              }`}
-            >
-              Selection Round 2 (Phase-II)
-            </button>
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Phase Selector Tabs */}
+            <div className="flex items-center gap-1.5 p-1 bg-snow-200 rounded-lg border border-cobalt-200 flex-wrap">
+              <button
+                onClick={() => setSelectedPhase('All')}
+                className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  selectedPhase === 'All'
+                    ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                    : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+                }`}
+              >
+                All Phases
+              </button>
+              {ADMISSION_PHASES.map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => setSelectedPhase(p.id)}
+                  className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    selectedPhase === p.id
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                      : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Round Selector Tabs */}
+            <div className="flex items-center gap-1.5 p-1 bg-snow-200 rounded-lg border border-cobalt-200 flex-wrap">
+              <button
+                onClick={() => setSelectedRound('All')}
+                className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  selectedRound === 'All'
+                    ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                    : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+                }`}
+              >
+                All Rounds
+              </button>
+              {SELECTION_ROUNDS.map((r) => (
+                <button
+                  key={r.id}
+                  onClick={() => setSelectedRound(r.id)}
+                  className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    selectedRound === r.id
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                      : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+                  }`}
+                >
+                  {r.shortLabel}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flex items-center gap-3 flex-wrap">
@@ -267,7 +357,7 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
               </span>
             )}
           </div>
-          <span className="text-xs text-cobalt-100 font-mono">Sorted by Token & Reporting Time</span>
+          <span className="text-xs text-cobalt-100 font-mono">Sorted by Token No</span>
         </div>
 
         <div className="overflow-x-auto">
@@ -418,11 +508,14 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
               </p>
             </div>
           </div>
-          {selectedDate !== 'All' && (
-            <span className="px-2.5 py-1 rounded-md text-xs font-mono bg-snow-50 text-cobalt-950 font-bold">
-              Date: {selectedDate}
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-cobalt-100 font-mono">Sorted by Token No</span>
+            {selectedDate !== 'All' && (
+              <span className="px-2.5 py-1 rounded-md text-xs font-mono bg-snow-50 text-cobalt-950 font-bold">
+                Date: {selectedDate}
+              </span>
+            )}
+          </div>
         </div>
 
         {verifiedCompletedRecords.length === 0 ? (
@@ -492,11 +585,14 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
               </p>
             </div>
           </div>
-          {selectedDate !== 'All' && (
-            <span className="px-2.5 py-1 rounded-md text-xs font-mono bg-snow-50 text-cobalt-950 font-bold">
-              Date: {selectedDate}
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-cobalt-100 font-mono">Sorted by Roll No</span>
+            {selectedDate !== 'All' && (
+              <span className="px-2.5 py-1 rounded-md text-xs font-mono bg-snow-50 text-cobalt-950 font-bold">
+                Date: {selectedDate}
+              </span>
+            )}
+          </div>
         </div>
 
         {admissionCompletedRecords.length === 0 ? (

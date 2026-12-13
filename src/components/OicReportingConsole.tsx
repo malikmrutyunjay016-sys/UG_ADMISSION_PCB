@@ -1,7 +1,16 @@
-import React, { useState } from 'react';
-import { MeritRecord, RoundType } from '../types/admission';
+import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import { MeritRecord, PhaseType, RoundType } from '../types/admission';
 import { parseExcelFile, exportCandidatesToExcel, downloadSampleTemplate } from '../utils/excelParser';
-import { assignPermanentDailyToken, getTokenForCandidate } from '../utils/tokenManager';
+import { assignPermanentDailyToken, getTokenForCandidate, releaseAndRetireTokenForCandidate } from '../utils/tokenManager';
+import { syncRecordMilestones } from '../utils/milestoneManager';
+import {
+  formatPhaseLabel,
+  formatRoundLabel,
+  getRecordPhase,
+  isSelectionRoundType,
+  isSpotRoundType,
+} from '../utils/phaseRoundUtils';
 import {
   X,
   Search,
@@ -22,6 +31,7 @@ import { AdminSession } from './AdminLoginModal';
 
 interface OicReportingConsoleProps {
   isOpen?: boolean;
+  consoleMode?: 'selection' | 'spot';
   onClose?: () => void;
   records: MeritRecord[];
   onUpdateRecord: (updated: MeritRecord) => Promise<void>;
@@ -32,6 +42,7 @@ interface OicReportingConsoleProps {
 
 export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
   isOpen,
+  consoleMode = 'selection',
   onClose,
   records,
   onUpdateRecord,
@@ -39,22 +50,59 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
   adminSession,
   onOpenAdminPortal,
 }) => {
+  const isSpotConsole = consoleMode === 'spot';
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStream, setSelectedStream] = useState<string>('All');
+  const [selectedHonours, setSelectedHonours] = useState<string>('All');
+  const [selectedPhaseFilter, setSelectedPhaseFilter] = useState<string>('All');
   const [selectedRound, setSelectedRound] = useState<string>('All');
   const [selectedStatus, setSelectedStatus] = useState<string>('All');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [isUploading, setIsUploading] = useState(false);
-  const [uploadRound, setUploadRound] = useState<RoundType>('selection_round_1');
+  const [uploadPhase, setUploadPhase] = useState<PhaseType>('phase_1');
+  const [uploadRound, setUploadRound] = useState<RoundType>(
+    isSpotConsole ? 'spot_round_1' : 'selection_round_1'
+  );
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [inspectingCandidate, setInspectingCandidate] = useState<MeritRecord | null>(null);
   const [defectReason, setDefectReason] = useState('Original CLC / Transfer Certificate missing');
   const [candidateToUndo, setCandidateToUndo] = useState<MeritRecord | null>(null);
+  const [isUndoing, setIsUndoing] = useState(false);
+
+  useEffect(() => {
+    setUploadRound(isSpotConsole ? 'spot_round_1' : 'selection_round_1');
+    setSelectedStream('All');
+    setSelectedHonours('All');
+    setSelectedPhaseFilter('All');
+    setSelectedRound('All');
+    setSelectedStatus('All');
+    setSearchQuery('');
+    setUploadSuccess(null);
+    setUploadError(null);
+  }, [isSpotConsole]);
 
   if (isOpen === false) return null;
+
+  const consoleRecords = useMemo(
+    () =>
+      records.filter((r) =>
+        isSpotConsole ? isSpotRoundType(r.roundType) : !isSpotRoundType(r.roundType)
+      ),
+    [records, isSpotConsole]
+  );
+
+  const honoursOptions = useMemo(() => {
+    const subjects = new Set<string>();
+    consoleRecords.forEach((r) => {
+      if (selectedStream !== 'All' && r.stream !== selectedStream) return;
+      const subj = (r.majorSubject || r.subject || '').trim();
+      if (subj) subjects.add(subj);
+    });
+    return Array.from(subjects).sort((a, b) => a.localeCompare(b));
+  }, [consoleRecords, selectedStream]);
 
   const handleDirectExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -65,17 +113,29 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
     setUploadSuccess(null);
 
     try {
-      const result = await parseExcelFile(file, uploadRound);
-      const isSelection = uploadRound === 'selection_round_1' || uploadRound === 'selection_round_2';
-      const formatted = result.candidates.map((c) => ({
+      const targetRoundForUpload: RoundType = isSpotConsole ? 'spot_round_1' : uploadRound;
+      const result = await parseExcelFile(file, targetRoundForUpload, uploadPhase);
+      const isSelection = isSelectionRoundType(targetRoundForUpload);
+      const formatted: MeritRecord[] = result.candidates.map((c, idx) => ({
         ...c,
-        roundType: uploadRound,
-        status: c.status || (isSelection ? 'Selected' : 'Spot Eligible'),
+        phase: uploadPhase,
+        roundType: targetRoundForUpload,
+        status:
+          c.status ||
+          (isSelection ? 'Selected' : targetRoundForUpload === 'waiting_list' ? 'Waiting' : 'Spot Eligible'),
+        ...(isSelection
+          ? {}
+          : {
+              waitingRank: c.waitingRank || String(c.rank || idx + 1),
+              spotDestination: 'oic_spot_console' as const,
+            }),
         updatedAt: new Date().toISOString(),
       }));
       await onAddRecords(formatted);
       setUploadSuccess(
-        `Successfully ingested ${formatted.length} students from Excel into ${uploadRound.replace(/_/g, ' ').toUpperCase()}. Data is now live.`
+        `Successfully ingested ${formatted.length} students from Excel into ${formatPhaseLabel(uploadPhase)} · ${formatRoundLabel(targetRoundForUpload)} (${
+          isSpotConsole ? 'OIC Spot Reporting Console' : 'OIC Reporting Console'
+        }). Data is now live.`
       );
       setTimeout(() => setUploadSuccess(null), 5000);
     } catch (err) {
@@ -96,53 +156,101 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
       hour12: true,
     });
 
-    const tokenInfo = assignPermanentDailyToken(candidate, records, dateStr);
+    const isSpotRecord = isSpotConsole || isSpotRoundType(candidate.roundType);
+    const tokenInfo = isSpotRecord
+      ? { tokenNumber: 0, tokenDate: '' }
+      : assignPermanentDailyToken(candidate, records, dateStr);
     const tokenNumber = tokenInfo.tokenNumber;
     const tokenDate = tokenInfo.tokenDate;
 
-    const updated: MeritRecord = {
-      ...candidate,
-      status: 'Reported',
-      admissionDate: dateStr,
-      reportingDate: dateStr,
-      reportingTime: candidate.reportingTime || timeStr,
-      tokenNumber,
-      tokenDate,
-      notes: `Reported at ${adminSession?.desk || 'OIC Desk'} on ${dateStr} at ${timeStr} (Token #${tokenNumber})`,
-      updatedAt: now.toISOString(),
-    };
+    const updated = syncRecordMilestones(
+      {
+        ...candidate,
+        status: 'Reported',
+        admissionDate: dateStr,
+        reportingDate: dateStr,
+        reportingTime: candidate.reportingTime || timeStr,
+        tokenNumber,
+        tokenDate,
+        ...(isSpotRecord ? { spotDestination: 'spot_waiting_list' as const } : {}),
+        notes: isSpotRecord
+          ? `Reported at ${adminSession?.desk || 'OIC Spot Desk'} on ${dateStr} at ${timeStr} · Sent to Spot & Waiting Lists`
+          : `Reported at ${adminSession?.desk || 'OIC Desk'} on ${dateStr} at ${timeStr} (Token #${tokenNumber})`,
+        updatedAt: now.toISOString(),
+      },
+      candidate
+    );
     await onUpdateRecord(updated);
+    if (isSpotRecord) {
+      setUploadSuccess(
+        `${candidate.applicantName || candidate.name} (${candidate.barcodeNumber}) marked Reported and sent to Spot & Waiting Lists.`
+      );
+      setTimeout(() => setUploadSuccess(null), 4500);
+    }
   };
 
   const handleConfirmUndoReport = async () => {
-    if (!candidateToUndo) return;
-    const now = new Date();
-    const updated: MeritRecord = {
-      ...candidateToUndo,
-      status: 'Selected',
-      admissionDate: '',
-      reportingDate: '',
-      reportingTime: '',
-      tokenNumber: candidateToUndo.tokenNumber,
-      tokenDate: candidateToUndo.tokenDate,
-      notes: `Reporting reverted / undone by ${adminSession?.name || 'OIC'} on ${now.toLocaleDateString('en-IN')}${
-        candidateToUndo.tokenNumber ? ` (Token #${candidateToUndo.tokenNumber} preserved)` : ''
-      }`,
-      updatedAt: now.toISOString(),
-    };
-    await onUpdateRecord(updated);
-    setCandidateToUndo(null);
+    if (!candidateToUndo || isUndoing) return;
+    setIsUndoing(true);
+    try {
+      const now = new Date();
+      const isSpotRecord = isSpotConsole || isSpotRoundType(candidateToUndo.roundType);
+      const retired = isSpotRecord ? null : releaseAndRetireTokenForCandidate(candidateToUndo);
+      const restoredStatus =
+        candidateToUndo.roundType === 'spot_round_1' || candidateToUndo.roundType === 'spot_round_2'
+          ? 'Spot Eligible'
+          : candidateToUndo.roundType === 'waiting_list'
+          ? 'Waiting'
+          : 'Selected';
+
+      const existingRetired = Array.isArray(candidateToUndo.retiredDailyTokens)
+        ? candidateToUndo.retiredDailyTokens
+        : [];
+      const nextRetired =
+        retired &&
+        !existingRetired.some(
+          (rt) => rt.tokenNumber === retired.tokenNumber && rt.tokenDate === retired.tokenDate
+        )
+          ? [...existingRetired, retired]
+          : existingRetired;
+
+      const updated = syncRecordMilestones(
+        {
+          ...candidateToUndo,
+          status: restoredStatus,
+          admissionDate: '',
+          reportingDate: '',
+          reportingTime: '',
+          tokenNumber: 0,
+          tokenDate: '',
+          ...(isSpotRecord ? { spotDestination: 'oic_spot_console' as const } : {}),
+          retiredDailyTokens: nextRetired,
+          notes: `Reporting undone (reported by mistake) by ${adminSession?.name || 'OIC'} on ${now.toLocaleDateString('en-IN')}${
+            retired ? ` (Token #${retired.tokenNumber} removed & retired for ${retired.tokenDate})` : ''
+          }`,
+          updatedAt: now.toISOString(),
+        },
+        candidateToUndo
+      );
+      await onUpdateRecord(updated);
+      setCandidateToUndo(null);
+    } finally {
+      setIsUndoing(false);
+    }
   };
 
   const handleMarkAbsent = async (candidate: MeritRecord) => {
-    const updated: MeritRecord = {
-      ...candidate,
-      status: 'Absent',
-      notes: `Candidate did not report within stipulated hours on ${
-        candidate.reportingDate || 'scheduled date'
-      }. Marked absent by ${adminSession?.name || 'OIC'}.`,
-      updatedAt: new Date().toISOString(),
-    };
+    const updated = syncRecordMilestones(
+      {
+        ...candidate,
+        status: 'Absent',
+        notes: `Candidate did not report within stipulated hours on ${
+          candidate.reportingDate || 'scheduled date'
+        }. Marked absent by ${adminSession?.name || 'OIC'}.`,
+        updatedAt: new Date().toISOString(),
+      },
+      candidate
+    );
     await onUpdateRecord(updated);
     if (inspectingCandidate?.id === candidate.id) {
       setInspectingCandidate(updated);
@@ -150,12 +258,15 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
   };
 
   const handleFlagDefective = async (candidate: MeritRecord, reason: string) => {
-    const updated: MeritRecord = {
-      ...candidate,
-      status: 'Document Verification Pending',
-      notes: `Defective / Pending: ${reason}. Verification held by ${adminSession?.name || 'OIC'}.`,
-      updatedAt: new Date().toISOString(),
-    };
+    const updated = syncRecordMilestones(
+      {
+        ...candidate,
+        status: 'Document Verification Pending',
+        notes: `Defective / Pending: ${reason}. Verification held by ${adminSession?.name || 'OIC'}.`,
+        updatedAt: new Date().toISOString(),
+      },
+      candidate
+    );
     await onUpdateRecord(updated);
     if (inspectingCandidate?.id === candidate.id) {
       setInspectingCandidate(updated);
@@ -168,20 +279,42 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const filteredRecords = records.filter((r) => {
+  const formatWaitingRank = (record: MeritRecord): string => {
+    const raw =
+      record.waitingRank !== undefined &&
+      record.waitingRank !== null &&
+      String(record.waitingRank).trim() !== ''
+        ? String(record.waitingRank).trim()
+        : record.rank
+        ? String(record.rank)
+        : '';
+    if (!raw) return '-';
+    return /^\d+$/.test(raw) ? `#${raw}` : raw;
+  };
+
+  const filteredRecords = consoleRecords.filter((r) => {
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
       const matchBarcode = (r.barcodeNumber || '').toLowerCase().includes(q);
       const matchName = (r.name || '').toLowerCase().includes(q);
       const matchMobile = (r.mobile || '').toLowerCase().includes(q);
       const matchEmail = (r.email || '').toLowerCase().includes(q);
-      const matchSubject = (r.subject || '').toLowerCase().includes(q);
+      const matchSubject = (r.majorSubject || r.subject || '').toLowerCase().includes(q);
       if (!matchBarcode && !matchName && !matchMobile && !matchEmail && !matchSubject) {
         return false;
       }
     }
 
     if (selectedStream !== 'All' && r.stream !== selectedStream) {
+      return false;
+    }
+
+    if (selectedHonours !== 'All') {
+      const subj = (r.majorSubject || r.subject || '').trim().toLowerCase();
+      if (subj !== selectedHonours.toLowerCase()) return false;
+    }
+
+    if (selectedPhaseFilter !== 'All' && getRecordPhase(r) !== selectedPhaseFilter) {
       return false;
     }
 
@@ -208,19 +341,6 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
 
     return true;
   });
-
-  const totalCount = records.length;
-  const reportedCount = records.filter(
-    (r) => r.status === 'Reported & Verified' || r.status === 'Admission Confirmed'
-  ).length;
-  const pendingCount = records.filter(
-    (r) =>
-      r.status !== 'Reported & Verified' &&
-      r.status !== 'Admission Confirmed' &&
-      r.status !== 'Absent' &&
-      r.status !== 'Rejected'
-  ).length;
-  const absentCount = records.filter((r) => r.status === 'Absent' || r.status === 'Rejected').length;
 
   return (
     <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
@@ -260,21 +380,30 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg sm:text-xl font-bold text-snow-50 font-outfit tracking-wide">
-                  OIC Reporting Console
+                  {isSpotConsole ? 'OIC Spot Reporting Console' : 'OIC Reporting Console'}
                 </h2>
                 <span className="text-[10px] uppercase font-mono font-bold px-2.5 py-0.5 rounded-md bg-acid-400 text-cobalt-950">
-                  Physical Verification Desk
+                  {isSpotConsole ? 'Spot Reporting Verification Desk' : 'Physical Verification Desk'}
                 </span>
               </div>
               <p className="text-xs text-cobalt-100 mt-0.5">
-                Panchayat College, Baragada · Session 2026-27 · {adminSession?.name || 'Officer in Charge'} ({adminSession?.desk || 'Desk 1'})
+                Panchayat College, Baragada · Session 2026-27 · {adminSession?.name || 'Officer in Charge'} ({adminSession?.desk || (isSpotConsole ? 'Spot Desk' : 'Desk 1')})
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={() => exportCandidatesToExcel(filteredRecords, 'Panchayat_College_Reporting_Verification_List.xlsx')}
+              onClick={() =>
+                exportCandidatesToExcel(
+                  filteredRecords,
+                  isSpotConsole
+                    ? 'Panchayat_College_Spot_Reporting_List.xlsx'
+                    : 'Panchayat_College_Reporting_Verification_List.xlsx',
+                  undefined,
+                  { isSpotConsole }
+                )
+              }
               className="px-3.5 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
               title="Export Current Filtered List to Excel"
             >
@@ -317,101 +446,70 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
           </div>
         )}
 
-        {/* Summary Bar & Quick Ingestion Strip */}
+        {/* Quick Ingestion & Search Strip */}
         <div className="p-4 sm:p-5 bg-snow-200 border-b border-cobalt-200 space-y-4">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="bg-snow-50 border border-cobalt-200 rounded-xl p-3 flex flex-col justify-between shadow-xs">
-              <span className="text-[11px] font-bold text-cobalt-800">Total Ingested Students</span>
-              <div className="flex items-baseline gap-2 mt-1">
-                <span className="text-xl sm:text-2xl font-bold font-mono text-cobalt-950 tabular-nums">{totalCount}</span>
-                <span className="text-[10px] text-cobalt-600 font-medium">Reflected from Excel</span>
+          {/* Direct Quick Upload Bar (Selection Rounds OIC Reporting Console only) */}
+          {!isSpotConsole && (
+            <div className="bg-snow-50 border border-cobalt-200 rounded-xl p-3 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs text-cobalt-800">
+                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-acid-400 to-acid-500 flex items-center justify-center text-cobalt-950 shrink-0">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+                <div>
+                  <span className="font-bold text-cobalt-950">
+                    Live SAMS Excel Sync:
+                  </span>{' '}
+                  <span className="text-cobalt-800">
+                    Whenever an Excel sheet is uploaded by the admin under Selection Rounds, students instantly appear here in real time.
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 w-full md:w-auto flex-wrap">
+                <select
+                  value={uploadPhase}
+                  onChange={(e) => setUploadPhase(e.target.value as PhaseType)}
+                  className="bg-snow-200 border border-cobalt-200 text-xs text-cobalt-950 font-semibold rounded-lg px-2.5 py-2 focus:border-cobalt-600 focus:outline-none"
+                  title="Select Phase to Ingest Into"
+                >
+                  <option value="phase_1">Phase I</option>
+                  <option value="phase_2">Phase II</option>
+                  <option value="phase_3">Phase III</option>
+                </select>
+
+                <select
+                  value={uploadRound}
+                  onChange={(e) => setUploadRound(e.target.value as RoundType)}
+                  className="bg-snow-200 border border-cobalt-200 text-xs text-cobalt-950 font-semibold rounded-lg px-2.5 py-2 focus:border-cobalt-600 focus:outline-none"
+                  title="Select Round to Ingest Into"
+                >
+                  <option value="selection_round_1">Selection Round I</option>
+                  <option value="selection_round_2">Selection Round II</option>
+                  <option value="selection_round_3">Selection Round III</option>
+                </select>
+
+                <label className="flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold text-xs rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-sm">
+                  <Upload className="w-3.5 h-3.5 text-cobalt-950" />
+                  <span>{isUploading ? 'Ingesting...' : 'Upload Excel Sheet'}</span>
+                  <input
+                    type="file"
+                    accept=".xlsx, .xls, .csv"
+                    onChange={handleDirectExcelUpload}
+                    disabled={isUploading}
+                    className="hidden"
+                  />
+                </label>
+
+                <button
+                  onClick={() => downloadSampleTemplate('Reporting_Rounds')}
+                  title="Download Excel Sample Template"
+                  className="p-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 rounded-lg transition-colors cursor-pointer shrink-0"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-acid-400" />
+                </button>
               </div>
             </div>
-
-            <div className="bg-snow-50 border border-cobalt-200 rounded-xl p-3 flex flex-col justify-between shadow-xs">
-              <span className="text-[11px] font-bold text-emerald-800 flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
-                <span>Reported & Verified</span>
-              </span>
-              <div className="flex items-baseline gap-2 mt-1">
-                <span className="text-xl sm:text-2xl font-bold font-mono text-emerald-800 tabular-nums">{reportedCount}</span>
-                <span className="text-[10px] text-cobalt-700 font-mono tabular-nums">
-                  {totalCount > 0 ? `${Math.round((reportedCount / totalCount) * 100)}%` : '0%'}
-                </span>
-              </div>
-            </div>
-
-            <div className="bg-snow-50 border border-cobalt-200 rounded-xl p-3 flex flex-col justify-between shadow-xs">
-              <span className="text-[11px] font-bold text-amber-800 flex items-center gap-1">
-                <Clock className="w-3.5 h-3.5 text-amber-700" />
-                <span>Pending Reporting</span>
-              </span>
-              <div className="flex items-baseline gap-2 mt-1">
-                <span className="text-xl sm:text-2xl font-bold font-mono text-amber-800 tabular-nums">{pendingCount}</span>
-                <span className="text-[10px] text-cobalt-700">Awaiting desk review</span>
-              </div>
-            </div>
-
-            <div className="bg-snow-50 border border-cobalt-200 rounded-xl p-3 flex flex-col justify-between shadow-xs">
-              <span className="text-[11px] font-bold text-rose-800 flex items-center gap-1">
-                <UserX className="w-3.5 h-3.5 text-rose-700" />
-                <span>Absent / Defective</span>
-              </span>
-              <div className="flex items-baseline gap-2 mt-1">
-                <span className="text-xl sm:text-2xl font-bold font-mono text-rose-800 tabular-nums">{absentCount}</span>
-                <span className="text-[10px] text-cobalt-700">Action taken</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Direct Quick Upload Bar */}
-          <div className="bg-snow-50 border border-cobalt-200 rounded-xl p-3 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-xs text-cobalt-800">
-              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-acid-400 to-acid-500 flex items-center justify-center text-cobalt-950 shrink-0">
-                <Sparkles className="w-4 h-4" />
-              </div>
-              <div>
-                <span className="font-bold text-cobalt-950">Live SAMS Excel Sync:</span>{' '}
-                <span className="text-cobalt-800">
-                  Whenever an Excel sheet is uploaded by the admin, all students instantly appear here in real time.
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0 w-full md:w-auto flex-wrap">
-              <select
-                value={uploadRound}
-                onChange={(e) => setUploadRound(e.target.value as RoundType)}
-                className="bg-snow-200 border border-cobalt-200 text-xs text-cobalt-950 font-semibold rounded-lg px-2.5 py-2 focus:border-cobalt-600 focus:outline-none"
-                title="Select Round to Ingest Into"
-              >
-                <option value="selection_round_1">Selection Round 1</option>
-                <option value="selection_round_2">Selection Round 2</option>
-                <option value="spot_round_1">Spot Round</option>
-                <option value="waiting_list">Waiting List</option>
-              </select>
-
-              <label className="flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold text-xs rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-sm">
-                <Upload className="w-3.5 h-3.5 text-cobalt-950" />
-                <span>{isUploading ? 'Ingesting...' : 'Upload Excel Sheet'}</span>
-                <input
-                  type="file"
-                  accept=".xlsx, .xls, .csv"
-                  onChange={handleDirectExcelUpload}
-                  disabled={isUploading}
-                  className="hidden"
-                />
-              </label>
-
-              <button
-                onClick={() => downloadSampleTemplate('Reporting_Rounds')}
-                title="Download Excel Sample Template"
-                className="p-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 rounded-lg transition-colors cursor-pointer shrink-0"
-              >
-                <FileSpreadsheet className="w-4 h-4 text-acid-400" />
-              </button>
-            </div>
-          </div>
+          )}
 
           {/* Search and Filters Strip */}
           <div className="flex flex-col md:flex-row items-center gap-3">
@@ -437,45 +535,74 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
             <div className="flex items-center gap-2 w-full md:w-auto flex-wrap">
               <select
                 value={selectedStream}
-                onChange={(e) => setSelectedStream(e.target.value)}
+                onChange={(e) => {
+                  setSelectedStream(e.target.value);
+                  setSelectedHonours('All');
+                }}
                 className="bg-snow-50 border border-cobalt-200 text-xs text-cobalt-950 font-semibold rounded-xl px-3 py-2 focus:border-cobalt-600 focus:outline-none flex-1 md:flex-none"
               >
                 <option value="All">All Streams</option>
                 <option value="Science">Science</option>
                 <option value="Arts">Arts</option>
                 <option value="Commerce">Commerce</option>
+                <option value="Self-Financing">Self-Financing</option>
               </select>
 
               <select
-                value={selectedRound}
-                onChange={(e) => setSelectedRound(e.target.value)}
-                className="bg-snow-50 border border-cobalt-200 text-xs text-cobalt-950 rounded-xl px-3 py-2 focus:border-cobalt-600 focus:outline-none flex-1 md:flex-none font-semibold"
-              >
-                <option value="All">All Rounds ({records.length})</option>
-                <option value="selection_round_1">
-                  Selection Round 1 ({records.filter((r) => r.roundType === 'selection_round_1').length})
-                </option>
-                <option value="selection_round_2">
-                  Selection Round 2 ({records.filter((r) => r.roundType === 'selection_round_2').length})
-                </option>
-                <option value="spot_round_1">
-                  Spot Round ({records.filter((r) => r.roundType === 'spot_round_1').length})
-                </option>
-                <option value="waiting_list">
-                  Waiting List ({records.filter((r) => r.roundType === 'waiting_list').length})
-                </option>
-              </select>
-
-              <select
-                value={selectedStatus}
-                onChange={(e) => setSelectedStatus(e.target.value)}
+                value={selectedHonours}
+                onChange={(e) => setSelectedHonours(e.target.value)}
                 className="bg-snow-50 border border-cobalt-200 text-xs text-cobalt-950 font-semibold rounded-xl px-3 py-2 focus:border-cobalt-600 focus:outline-none flex-1 md:flex-none"
               >
-                <option value="All">All Statuses</option>
-                <option value="Reported & Verified">Reported & Verified</option>
-                <option value="Pending">Pending Reporting</option>
-                <option value="Absent">Absent / Defective</option>
+                <option value="All">All Honours</option>
+                {honoursOptions.map((subj) => (
+                  <option key={subj} value={subj}>
+                    {subj}
+                  </option>
+                ))}
               </select>
+
+              {!isSpotConsole && (
+                <>
+                  <select
+                    value={selectedPhaseFilter}
+                    onChange={(e) => setSelectedPhaseFilter(e.target.value)}
+                    className="bg-snow-50 border border-cobalt-200 text-xs text-cobalt-950 rounded-xl px-3 py-2 focus:border-cobalt-600 focus:outline-none flex-1 md:flex-none font-semibold"
+                  >
+                    <option value="All">All Phases</option>
+                    <option value="phase_1">Phase I ({consoleRecords.filter((r) => getRecordPhase(r) === 'phase_1').length})</option>
+                    <option value="phase_2">Phase II ({consoleRecords.filter((r) => getRecordPhase(r) === 'phase_2').length})</option>
+                    <option value="phase_3">Phase III ({consoleRecords.filter((r) => getRecordPhase(r) === 'phase_3').length})</option>
+                  </select>
+
+                  <select
+                    value={selectedRound}
+                    onChange={(e) => setSelectedRound(e.target.value)}
+                    className="bg-snow-50 border border-cobalt-200 text-xs text-cobalt-950 rounded-xl px-3 py-2 focus:border-cobalt-600 focus:outline-none flex-1 md:flex-none font-semibold"
+                  >
+                    <option value="All">All Rounds ({consoleRecords.length})</option>
+                    <option value="selection_round_1">
+                      Selection Round I ({consoleRecords.filter((r) => r.roundType === 'selection_round_1').length})
+                    </option>
+                    <option value="selection_round_2">
+                      Selection Round II ({consoleRecords.filter((r) => r.roundType === 'selection_round_2').length})
+                    </option>
+                    <option value="selection_round_3">
+                      Selection Round III ({consoleRecords.filter((r) => r.roundType === 'selection_round_3').length})
+                    </option>
+                  </select>
+
+                  <select
+                    value={selectedStatus}
+                    onChange={(e) => setSelectedStatus(e.target.value)}
+                    className="bg-snow-50 border border-cobalt-200 text-xs text-cobalt-950 font-semibold rounded-xl px-3 py-2 focus:border-cobalt-600 focus:outline-none flex-1 md:flex-none"
+                  >
+                    <option value="All">All Statuses</option>
+                    <option value="Reported & Verified">Reported & Verified</option>
+                    <option value="Pending">Pending Reporting</option>
+                    <option value="Absent">Absent / Defective</option>
+                  </select>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -487,15 +614,19 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
               <FileSpreadsheet className="w-12 h-12 text-cobalt-600 mb-3" />
               <h3 className="text-base font-bold text-cobalt-950">No student records found</h3>
               <p className="text-xs text-cobalt-700 max-w-md mt-1">
-                {searchQuery || selectedStream !== 'All' || selectedRound !== 'All'
+                {searchQuery || selectedStream !== 'All' || selectedHonours !== 'All' || selectedPhaseFilter !== 'All' || selectedRound !== 'All' || selectedStatus !== 'All'
                   ? 'No students match the current filters. Try resetting the search or filter options.'
+                  : isSpotConsole
+                  ? 'No Spot Reporting Excel sheet has been uploaded yet. Upload a Spot Reporting sheet from the Admin Console.'
                   : 'No Excel sheet has been uploaded yet. Use the "Upload Excel Sheet" button above to ingest the student merit list.'}
               </p>
-              {(searchQuery || selectedStream !== 'All' || selectedRound !== 'All' || selectedStatus !== 'All') && (
+              {(searchQuery || selectedStream !== 'All' || selectedHonours !== 'All' || selectedPhaseFilter !== 'All' || selectedRound !== 'All' || selectedStatus !== 'All') && (
                 <button
                   onClick={() => {
                     setSearchQuery('');
                     setSelectedStream('All');
+                    setSelectedHonours('All');
+                    setSelectedPhaseFilter('All');
                     setSelectedRound('All');
                     setSelectedStatus('All');
                   }}
@@ -513,9 +644,13 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
                     <tr>
                       <th className="py-3 px-3 font-bold">1. Barcode No</th>
                       <th className="py-3 px-3 font-bold">2. Applicant Name</th>
-                      <th className="py-3 px-3 font-bold">3. Admission Date</th>
+                      <th className="py-3 px-3 font-bold">
+                        {isSpotConsole ? 'Waiting Rank' : '3. Admission Date'}
+                      </th>
                       <th className="py-3 px-3 font-bold">4. Mark(%)</th>
-                      <th className="py-3 px-3 font-bold">5 & 6. Social / Selection Cat</th>
+                      <th className="py-3 px-3 font-bold">
+                        {isSpotConsole ? 'Social Category' : '5 & 6. Social / Selection Cat'}
+                      </th>
                       <th className="py-3 px-3 font-bold">7. Mobile Number</th>
                       <th className="py-3 px-3 font-bold">8. Board Name</th>
                       <th className="py-3 px-3 font-bold">9 & 10. Stream / Major Subject</th>
@@ -556,7 +691,7 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
                             <div className="font-semibold text-cobalt-950">
                               {c.applicantName || c.name}
                             </div>
-                            {getTokenForCandidate(c) > 0 && (
+                            {!isSpotConsole && getTokenForCandidate(c) > 0 && (
                               <div className="mt-0.5">
                                 <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-cobalt-950 bg-acid-300 px-1.5 py-0.5 rounded border border-acid-500">
                                   Token #{getTokenForCandidate(c)}
@@ -566,7 +701,13 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
                           </td>
 
                           <td className="py-3 px-3 whitespace-nowrap font-mono text-[11px] text-cobalt-800">
-                            <div>{c.admissionDate || c.reportingDate || '-'}</div>
+                            {isSpotConsole ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-950 font-bold tabular-nums">
+                                {formatWaitingRank(c)}
+                              </span>
+                            ) : (
+                              <div>{c.admissionDate || c.reportingDate || '-'}</div>
+                            )}
                           </td>
 
                           <td className="py-3 px-3 whitespace-nowrap">
@@ -579,9 +720,11 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
                             <span className="px-1.5 py-0.5 rounded bg-snow-200 border border-cobalt-200 text-cobalt-900 mr-1" title="Social Category">
                               {c.socialCategory || c.category || 'GEN'}
                             </span>
-                            <span className="px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-950 font-semibold" title="Selection Category">
-                              {c.selectionCategory || 'UR'}
-                            </span>
+                            {!isSpotConsole && (
+                              <span className="px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-950 font-semibold" title="Selection Category">
+                                {c.selectionCategory || 'UR'}
+                              </span>
+                            )}
                           </td>
 
                           <td className="py-3 px-3 whitespace-nowrap font-mono text-cobalt-900">
@@ -633,7 +776,11 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
                                     ? 'bg-cobalt-100 text-cobalt-600 border border-cobalt-200 cursor-default'
                                     : 'bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 cursor-pointer shadow-xs'
                                 }`}
-                                title="Mark Candidate as Reported"
+                                title={
+                                  isSpotConsole
+                                    ? 'Mark Candidate as Reported & Send to Spot & Waiting Lists'
+                                    : 'Mark Candidate as Reported'
+                                }
                               >
                                 <Check className={`w-3 h-3 ${isReported ? 'text-cobalt-600' : 'text-cobalt-950'}`} />
                                 <span>Reported</span>
@@ -674,7 +821,7 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
         <div className="p-3 bg-snow-200 border-t border-cobalt-200 flex flex-col sm:flex-row items-center justify-between text-xs text-cobalt-800 gap-2">
           <div className="flex items-center gap-2 font-medium">
             <span>
-              Showing {filteredRecords.length} of {records.length} students across all SAMS Excel sheets
+              Showing {filteredRecords.length} of {consoleRecords.length} students {isSpotConsole ? 'in OIC Spot Reporting Console' : 'across Selection Rounds'}
             </span>
           </div>
           <div className="text-[11px] font-mono text-cobalt-700">
@@ -715,21 +862,31 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
                   <p className="text-cobalt-950 font-semibold font-sans">{inspectingCandidate.applicantName || inspectingCandidate.name}</p>
                 </div>
                 <div>
-                  <span className="text-[10px] text-cobalt-600 uppercase block font-bold">3. Admission Date</span>
-                  <p className="text-cobalt-800">{inspectingCandidate.admissionDate || inspectingCandidate.reportingDate || 'N/A'}</p>
+                  <span className="text-[10px] text-cobalt-600 uppercase block font-bold">
+                    {isSpotConsole ? 'Waiting Rank' : '3. Admission Date'}
+                  </span>
+                  <p className="text-cobalt-800 font-bold tabular-nums">
+                    {isSpotConsole
+                      ? formatWaitingRank(inspectingCandidate)
+                      : inspectingCandidate.admissionDate || inspectingCandidate.reportingDate || 'N/A'}
+                  </p>
                 </div>
                 <div>
                   <span className="text-[10px] text-cobalt-600 uppercase block font-bold">4. Mark(%)</span>
                   <p className="text-cobalt-950 font-bold tabular-nums">{inspectingCandidate.percentage}%</p>
                 </div>
                 <div>
-                  <span className="text-[10px] text-cobalt-600 uppercase block font-bold">5. Social Category</span>
+                  <span className="text-[10px] text-cobalt-600 uppercase block font-bold">
+                    {isSpotConsole ? 'Social Category' : '5. Social Category'}
+                  </span>
                   <p className="text-cobalt-800">{inspectingCandidate.socialCategory || inspectingCandidate.category || 'GEN'}</p>
                 </div>
-                <div>
-                  <span className="text-[10px] text-cobalt-600 uppercase block font-bold">6. Selection Category</span>
-                  <p className="text-cobalt-950 font-semibold">{inspectingCandidate.selectionCategory || 'UR'}</p>
-                </div>
+                {!isSpotConsole && (
+                  <div>
+                    <span className="text-[10px] text-cobalt-600 uppercase block font-bold">6. Selection Category</span>
+                    <p className="text-cobalt-950 font-semibold">{inspectingCandidate.selectionCategory || 'UR'}</p>
+                  </div>
+                )}
                 <div>
                   <span className="text-[10px] text-cobalt-600 uppercase block font-bold">7. Mobile Number</span>
                   <p className="text-cobalt-950">{inspectingCandidate.mobileNumber || inspectingCandidate.mobile}</p>
@@ -747,8 +904,10 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
                   <p className="text-cobalt-950 font-semibold">{inspectingCandidate.majorSubject || inspectingCandidate.subject}</p>
                 </div>
                 <div>
-                  <span className="text-[10px] text-cobalt-600 uppercase block font-bold">Admission Round</span>
-                  <p className="text-cobalt-800">{inspectingCandidate.roundType.replace(/_/g, ' ').toUpperCase()}</p>
+                  <span className="text-[10px] text-cobalt-600 uppercase block font-bold">Admission Phase & Round</span>
+                  <p className="text-cobalt-800 font-semibold">
+                    {formatPhaseLabel(getRecordPhase(inspectingCandidate))} · {formatRoundLabel(inspectingCandidate.roundType)}
+                  </p>
                 </div>
                 <div>
                   <span className="text-[10px] text-cobalt-600 uppercase block font-bold">Email Address</span>
@@ -846,68 +1005,99 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
       )}
 
       {/* Undo Reporting Confirmation Dialog */}
-      {candidateToUndo && (
-        <div className="fixed inset-0 z-70 bg-cobalt-950/65 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-snow-50 border border-cobalt-200 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
-            <div className="p-4 border-b border-cobalt-500/30 flex items-center justify-between bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 text-snow-50">
-              <div className="flex items-center gap-2">
-                <AlertCircle className="w-5 h-5 text-acid-400" />
-                <h3 className="text-sm font-bold text-snow-50 font-outfit">
-                  Confirm Reporting Undo
-                </h3>
-              </div>
-              <button
-                onClick={() => setCandidateToUndo(null)}
-                className="p-1.5 bg-cobalt-900/70 hover:bg-acid-400 hover:text-cobalt-950 text-snow-50 rounded-lg cursor-pointer transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-3 text-xs text-cobalt-900">
-              <p>
-                Are you sure you want to undo the reporting status for candidate{' '}
-                <strong className="text-cobalt-950">{candidateToUndo.applicantName || candidateToUndo.name}</strong> ({candidateToUndo.barcodeNumber})?
-              </p>
-              <div className="bg-snow-200 p-3 rounded-xl border border-cobalt-200 text-[11px] font-mono space-y-1.5 text-cobalt-800">
-                <div>
-                  Current Status: <span className="text-emerald-800 font-bold">{candidateToUndo.status}</span>
-                </div>
-                {candidateToUndo.tokenNumber && (
-                  <div>
-                    Assigned Daily Token: <span className="text-cobalt-950 font-bold">Token #{candidateToUndo.tokenNumber}</span>{' '}
-                    <span className="text-emerald-800 text-[10px]">(Preserved)</span>
+      {candidateToUndo &&
+        createPortal(
+          (() => {
+            const isSpotUndo = isSpotConsole || isSpotRoundType(candidateToUndo.roundType);
+            const activeUndoToken = isSpotUndo ? 0 : getTokenForCandidate(candidateToUndo);
+            const restoredLabel =
+              candidateToUndo.roundType === 'spot_round_1' || candidateToUndo.roundType === 'spot_round_2'
+                ? 'Spot Eligible'
+                : candidateToUndo.roundType === 'waiting_list'
+                ? 'Waiting'
+                : 'Selected';
+            return (
+              <div className="fixed inset-0 z-[9999] bg-cobalt-950/65 backdrop-blur-sm flex items-center justify-center p-4">
+                <div className="bg-snow-50 border border-cobalt-200 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
+                  <div className="p-4 border-b border-cobalt-500/30 flex items-center justify-between bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 text-snow-50">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle className="w-5 h-5 text-acid-400" />
+                      <h3 className="text-sm font-bold text-snow-50 font-outfit">
+                        Confirm Undo Reporting
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isUndoing}
+                      onClick={() => setCandidateToUndo(null)}
+                      className="p-1.5 bg-cobalt-900/70 hover:bg-acid-400 hover:text-cobalt-950 text-snow-50 rounded-lg cursor-pointer transition-colors disabled:opacity-50"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
                   </div>
-                )}
-                <div>
-                  Reported Time: <span className="text-cobalt-950 font-semibold">{candidateToUndo.reportingTime || 'N/A'}</span>
-                </div>
-                <div className="pt-1 text-cobalt-950 font-medium">
-                  Status will be reverted to Selected. Candidate&apos;s assigned token number{' '}
-                  {candidateToUndo.tokenNumber ? `(#${candidateToUndo.tokenNumber})` : ''} remains fixed and permanently preserved.
-                </div>
-              </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-cobalt-200">
-                <button
-                  type="button"
-                  onClick={() => setCandidateToUndo(null)}
-                  className="px-4 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 rounded-lg font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmUndoReport}
-                  className="px-4 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm"
-                >
-                  <span>Yes, Undo Reporting</span>
-                </button>
+                  <div className="p-5 space-y-3 text-xs text-cobalt-900">
+                    <p className="text-sm font-bold text-cobalt-950 font-outfit">
+                      Have you reported{' '}
+                      <span>{candidateToUndo.applicantName || candidateToUndo.name}</span>{' '}
+                      <span className="font-mono text-xs text-cobalt-700">({candidateToUndo.barcodeNumber})</span>{' '}
+                      by mistake?
+                    </p>
+                    <p className="text-cobalt-800 leading-relaxed">
+                      {isSpotUndo
+                        ? "Please confirm to undo this student's spot reporting entry and remove them from Spot & Waiting Lists."
+                        : "Please confirm to undo this student's reporting entry and remove their assigned token."}
+                    </p>
+
+                    <div className="bg-snow-200 p-3 rounded-xl border border-cobalt-200 text-[11px] font-mono space-y-1.5 text-cobalt-800">
+                      <div>
+                        Current Status: <span className="text-emerald-800 font-bold">{candidateToUndo.status}</span>
+                      </div>
+                      {!isSpotUndo && activeUndoToken > 0 && (
+                        <div>
+                          Assigned Daily Token:{' '}
+                          <span className="text-cobalt-950 font-bold">Token #{activeUndoToken}</span>{' '}
+                          <span className="text-rose-700 font-semibold">(Will be removed &amp; retired for today)</span>
+                        </div>
+                      )}
+                      <div>
+                        Reported Time: <span className="text-cobalt-950 font-semibold">{candidateToUndo.reportingTime || 'N/A'}</span>
+                      </div>
+                      <div className="pt-1 text-cobalt-950 font-sans font-medium leading-relaxed">
+                        Status will revert to <strong>{restoredLabel}</strong>.{' '}
+                        {isSpotUndo
+                          ? 'This student will also be removed from Spot & Waiting Lists until reported again.'
+                          : activeUndoToken > 0
+                          ? `Token #${activeUndoToken} will be removed from this student and will not be assigned to any other student today. If this student reports again, a new token number will be assigned.`
+                          : 'If this student reports again, a new token number will be assigned.'}
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-3 border-t border-cobalt-200">
+                      <button
+                        type="button"
+                        disabled={isUndoing}
+                        onClick={() => setCandidateToUndo(null)}
+                        className="px-4 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 rounded-lg font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isUndoing}
+                        onClick={handleConfirmUndoReport}
+                        className="px-4 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-60"
+                      >
+                        <span>{isUndoing ? 'Undoing...' : 'Yes, Reported by Mistake — Confirm Undo'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
+            );
+          })(),
+          document.body
+        )}
     </div>
   );
 };

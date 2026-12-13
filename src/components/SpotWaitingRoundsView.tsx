@@ -2,64 +2,174 @@ import React, { useState, useMemo } from 'react';
 import { MeritRecord, VacancySeat } from '../types/admission';
 import { exportCandidatesToExcel } from '../utils/excelParser';
 import {
+  formatPhaseLabel,
+  formatRoundLabel,
+  getRecordPhase,
+  isSpotRoundType,
+} from '../utils/phaseRoundUtils';
+import {
   Search,
+  Filter,
+  GraduationCap,
   Download,
-  Sparkles,
   Clock,
   Calendar,
   Copy,
   Check,
-  ExternalLink,
-  Layers,
+  Pencil,
   Phone,
   Mail,
   AlertCircle,
+  RotateCcw,
+  X,
+  Save,
+  CheckCircle2,
 } from 'lucide-react';
 
 interface SpotWaitingRoundsViewProps {
   records: MeritRecord[];
-  vacancies: VacancySeat[];
-  onSelectCandidate: (candidate: MeritRecord) => void;
+  vacancies?: VacancySeat[];
+  canEdit?: boolean;
+  onUpdateRecord?: (updated: MeritRecord) => Promise<void> | void;
+  onSelectCandidate?: (candidate: MeritRecord) => void;
   onOpenAdmin: () => void;
 }
 
+type SortOption = 'rank' | 'percentage_desc' | 'name_asc' | 'honours_asc';
+
 export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
   records,
-  vacancies,
-  onSelectCandidate,
+  vacancies = [],
+  canEdit = false,
+  onUpdateRecord,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'spot' | 'waiting'>('spot');
   const [selectedStream, setSelectedStream] = useState<string>('All');
+  const [selectedHonours, setSelectedHonours] = useState<string>('All');
+  const [sortBy, setSortBy] = useState<SortOption>('rank');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedBarcode, setCopiedBarcode] = useState<string | null>(null);
+  const [editingCandidate, setEditingCandidate] = useState<MeritRecord | null>(null);
+  const [editPercentage, setEditPercentage] = useState<string>('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+
+  // All Spot Reporting & Waiting List records published for public Spot & Waiting List view
+  const spotBaseRecords = useMemo(() => {
+    return records.filter(
+      (r) => isSpotRoundType(r.roundType) && r.spotDestination !== 'oic_spot_console'
+    );
+  }, [records]);
+
+  // Available stream options
+  const streamOptions = useMemo(() => {
+    const base = ['All', 'Science', 'Arts', 'Commerce'];
+    const hasSelfFinancing = spotBaseRecords.some((r) => r.stream === 'Self-Financing');
+    return hasSelfFinancing ? [...base, 'Self-Financing'] : base;
+  }, [spotBaseRecords]);
+
+  // Available Honours subjects filtered by selected stream (combining records & vacancies)
+  const honoursOptions = useMemo(() => {
+    const subjectSet = new Set<string>();
+    spotBaseRecords.forEach((r) => {
+      if (selectedStream !== 'All' && r.stream !== selectedStream) return;
+      const subj = (r.majorSubject || r.subject || '').trim();
+      if (subj) subjectSet.add(subj);
+    });
+    vacancies.forEach((v) => {
+      if (selectedStream !== 'All' && v.stream !== selectedStream) return;
+      const subj = (v.subject || '').trim();
+      if (subj) subjectSet.add(subj);
+    });
+    return Array.from(subjectSet).sort((a, b) => a.localeCompare(b));
+  }, [spotBaseRecords, vacancies, selectedStream]);
+
+  const handleStreamChange = (stream: string) => {
+    setSelectedStream(stream);
+    if (selectedHonours !== 'All') {
+      const validInNewStream = spotBaseRecords.some(
+        (r) =>
+          (stream === 'All' || r.stream === stream) &&
+          (r.majorSubject || r.subject || '').trim() === selectedHonours
+      ) || vacancies.some(
+        (v) =>
+          (stream === 'All' || v.stream === stream) &&
+          (v.subject || '').trim() === selectedHonours
+      );
+      if (!validInNewStream) {
+        setSelectedHonours('All');
+      }
+    }
+  };
+
+  const hasActiveFilters =
+    selectedStream !== 'All' ||
+    selectedHonours !== 'All' ||
+    sortBy !== 'rank' ||
+    searchQuery.trim() !== '';
+
+  const resetAllFilters = () => {
+    setSelectedStream('All');
+    setSelectedHonours('All');
+    setSortBy('rank');
+    setSearchQuery('');
+  };
 
   const filteredRecords = useMemo(() => {
-    return records.filter((r) => {
-      if (activeSubTab === 'spot') {
-        if (!r.roundType.includes('spot')) return false;
-      } else {
-        if (!r.roundType.includes('waiting')) return false;
-      }
-
+    const filtered = spotBaseRecords.filter((r) => {
       if (selectedStream !== 'All' && r.stream !== selectedStream) return false;
+
+      if (selectedHonours !== 'All') {
+        const subj = (r.majorSubject || r.subject || '').trim().toLowerCase();
+        if (subj !== selectedHonours.toLowerCase()) return false;
+      }
 
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
-        return (
-          r.barcodeNumber.toLowerCase().includes(q) ||
-          r.name.toLowerCase().includes(q) ||
-          r.mobile.toLowerCase().includes(q) ||
-          r.email.toLowerCase().includes(q) ||
-          r.subject.toLowerCase().includes(q)
-        );
+        const matches =
+          (r.barcodeNumber || '').toLowerCase().includes(q) ||
+          (r.applicantName || r.name || '').toLowerCase().includes(q) ||
+          (r.mobileNumber || r.mobile || '').toLowerCase().includes(q) ||
+          (r.email || '').toLowerCase().includes(q) ||
+          (r.majorSubject || r.subject || '').toLowerCase().includes(q);
+        if (!matches) return false;
       }
+
       return true;
     });
-  }, [records, activeSubTab, selectedStream, searchQuery]);
 
-  const totalVacancies = useMemo(() => {
-    return vacancies.reduce((acc, curr) => acc + curr.vacantSeats, 0);
-  }, [vacancies]);
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'percentage_desc') {
+        if (b.percentage !== a.percentage) return b.percentage - a.percentage;
+        return (a.rank || 999999) - (b.rank || 999999);
+      }
+      if (sortBy === 'name_asc') {
+        const nameA = (a.applicantName || a.name || '').toLowerCase();
+        const nameB = (b.applicantName || b.name || '').toLowerCase();
+        return nameA.localeCompare(nameB);
+      }
+      if (sortBy === 'honours_asc') {
+        const subjA = (a.majorSubject || a.subject || '').trim().toLowerCase();
+        const subjB = (b.majorSubject || b.subject || '').trim().toLowerCase();
+        const cmp = subjA.localeCompare(subjB);
+        if (cmp !== 0) return cmp;
+        const rankA = a.rank || 999999;
+        const rankB = b.rank || 999999;
+        if (rankA !== rankB) return rankA - rankB;
+        return b.percentage - a.percentage;
+      }
+      const rankA = a.rank || 999999;
+      const rankB = b.rank || 999999;
+      if (rankA !== rankB) return rankA - rankB;
+      return b.percentage - a.percentage;
+    });
+  }, [
+    spotBaseRecords,
+    selectedStream,
+    selectedHonours,
+    sortBy,
+    searchQuery,
+  ]);
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -67,119 +177,126 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
     setTimeout(() => setCopiedBarcode(null), 2000);
   };
 
+  const openEditModal = (candidate: MeritRecord) => {
+    if (!canEdit) return;
+    setEditingCandidate(candidate);
+    setEditError(null);
+    setEditPercentage(
+      typeof candidate.percentage === 'number' && !Number.isNaN(candidate.percentage)
+        ? String(candidate.percentage)
+        : '0'
+    );
+  };
+
+  const closeEditModal = () => {
+    if (isSavingEdit) return;
+    setEditingCandidate(null);
+    setEditPercentage('');
+    setEditError(null);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit || !editingCandidate || !onUpdateRecord) return;
+
+    const parsedPct = parseFloat(editPercentage);
+    if (Number.isNaN(parsedPct) || parsedPct < 0 || parsedPct > 100) {
+      setEditError('Mark (%) must be a valid number between 0 and 100.');
+      return;
+    }
+
+    const roundedPct = Math.round(parsedPct * 100) / 100;
+    const updatedRecord: MeritRecord = {
+      ...editingCandidate,
+      percentage: roundedPct,
+      tokenNumber: 0,
+      tokenDate: '',
+      spotDestination: 'spot_waiting_list',
+    };
+
+    setIsSavingEdit(true);
+    setEditError(null);
+    try {
+      await onUpdateRecord(updatedRecord);
+      const displayName = editingCandidate.applicantName || editingCandidate.name;
+      setEditingCandidate(null);
+      setEditPercentage('');
+      setSaveSuccessMessage(
+        `Updated Mark (%) to ${roundedPct.toFixed(2)}% for ${displayName} (${editingCandidate.barcodeNumber}).`
+      );
+      setTimeout(() => setSaveSuccessMessage(null), 3500);
+    } catch (err) {
+      console.error('Failed to update spot record mark:', err);
+      setEditError('Unable to save changes right now. Please try again.');
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {saveSuccessMessage && (
+        <div className="flex items-center justify-between gap-3 bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-xl px-4 py-2.5 text-xs font-semibold shadow-sm">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{saveSuccessMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSaveSuccessMessage(null)}
+            className="text-emerald-700 hover:text-emerald-950 p-0.5 rounded cursor-pointer"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       {/* Header and Controls */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-3 border-b border-cobalt-500/40">
         <div>
           <div className="text-xs font-bold uppercase tracking-widest text-acid-300">
-            Phase-III Vacancy Allocations
+            Spot Reporting &amp; Vacancy Allocations (Phase I, II &amp; III)
           </div>
           <h2 className="text-2xl font-bold text-snow-50 font-outfit mt-0.5">
-            Spot Admission & Waiting List Round
+            Spot Reporting &amp; Waiting Lists
           </h2>
           <p className="text-xs text-cobalt-100 mt-1">
-            Real-time seat vacancy matrix and merit waitlist for left-over seats after Phase-I & II admissions at Panchayat College, Baragada.
+            Filter spot reporting and waiting list candidates by Stream, Honours subject, Admission Phase, Status, and Category across Phases I–III.
           </p>
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
           <button
-            onClick={() => exportCandidatesToExcel(filteredRecords, `Panchayat_College_${activeSubTab}_List.xlsx`)}
+            onClick={() =>
+              exportCandidatesToExcel(
+                filteredRecords,
+                'Panchayat_College_Spot_List.xlsx',
+                undefined,
+                { isSpotConsole: true }
+              )
+            }
             className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-xs font-bold text-cobalt-950 transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
           >
             <Download className="w-3.5 h-3.5 text-cobalt-950" />
-            <span>Export {activeSubTab === 'spot' ? 'Spot' : 'Waiting'} List (.xlsx)</span>
+            <span>Export Spot List (.xlsx)</span>
           </button>
         </div>
       </div>
 
-      {/* Vacant Seat Matrix Notice Banner */}
-      <div className="bg-gradient-to-b from-snow-50 to-snow-100 border border-cobalt-200 rounded-xl p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-lg">
-        <div className="flex items-start gap-3">
-          <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-acid-400 to-acid-500 flex items-center justify-center text-cobalt-950 shrink-0 shadow-sm">
-            <Sparkles className="w-5 h-5" />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-cobalt-950 font-outfit">
-              Live Vacant Seats Available:{' '}
-              <span className="text-cobalt-700 font-mono text-base font-extrabold tabular-nums">{totalVacancies} Seats</span>
-            </h3>
-            <p className="text-xs text-cobalt-800 mt-0.5">
-              Spot registration is open for eligible candidates on merit basis. Physical presence at college verification counter is required on scheduled dates.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 text-xs font-mono text-snow-50 bg-gradient-to-r from-cobalt-700 to-cobalt-600 px-3 py-1.5 rounded-lg shrink-0 font-semibold">
-          <Clock className="w-3.5 h-3.5 text-acid-400" />
-          <span>Spot Window: 12-Nov to 14-Nov 2026</span>
-        </div>
-      </div>
-
-      {/* Live Subject Vacancy Grid */}
-      <div className="bg-gradient-to-b from-snow-50 to-snow-100 border border-cobalt-200 rounded-xl p-4 space-y-3 shadow-lg">
-        <div className="flex items-center justify-between">
-          <div className="text-xs font-bold uppercase tracking-wider text-cobalt-800 flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5 text-cobalt-600" />
-            <span>Honours Subject Vacancy Breakdown</span>
-          </div>
-          <span className="text-[11px] text-cobalt-600 font-medium">Updated in real time</span>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-          {vacancies.slice(0, 6).map((v) => (
-            <div key={v.subject} className="bg-snow-200 border border-cobalt-200 rounded-lg p-2.5">
-              <div className="text-[11px] font-bold text-cobalt-950 truncate">{v.subject}</div>
-              <div className="flex items-baseline justify-between mt-1">
-                <span className="text-xs text-cobalt-700 font-mono">{v.stream}</span>
-                <span className="text-sm font-extrabold font-mono text-cobalt-700 tabular-nums">
-                  {v.vacantSeats} vacant
-                </span>
-              </div>
-              <div className="text-[10px] text-cobalt-700 mt-1 font-mono tabular-nums">
-                Cutoff: {v.cutoffPercentage}%
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Sub-tab Navigation and Search */}
-      <div className="bg-gradient-to-b from-snow-50 to-snow-100 border border-cobalt-200 rounded-xl p-4 space-y-4 shadow-lg">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          {/* Sub-tab toggle */}
-          <div className="flex items-center gap-1.5 p-1 bg-snow-200 rounded-lg border border-cobalt-200">
-            <button
-              onClick={() => setActiveSubTab('spot')}
-              className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeSubTab === 'spot'
-                  ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
-                  : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
-              }`}
-            >
-              Spot Selection List
-            </button>
-            <button
-              onClick={() => setActiveSubTab('waiting')}
-              className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                activeSubTab === 'waiting'
-                  ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
-                  : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
-              }`}
-            >
-              Waiting Queue (Position-wise)
-            </button>
-          </div>
-
-          {/* Stream Filter */}
+      {/* Stream, Honours & Filters Bar */}
+      <div className="bg-gradient-to-b from-snow-50 to-snow-100 border border-cobalt-200 rounded-xl p-4 space-y-3.5 shadow-lg">
+        {/* Top Row: Stream Selection + Honours Subject Dropdown */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Stream Selector */}
           <div className="flex items-center gap-1.5 text-xs text-cobalt-900 flex-wrap">
-            <span className="font-semibold">Stream:</span>
-            {['All', 'Science', 'Arts', 'Commerce'].map((s) => (
+            <Filter className="w-3.5 h-3.5 text-cobalt-600 shrink-0" />
+            <span className="font-bold text-cobalt-950">Stream:</span>
+            {streamOptions.map((s) => (
               <button
                 key={s}
-                onClick={() => setSelectedStream(s)}
-                className={`px-2.5 py-1 rounded-md text-xs transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                type="button"
+                onClick={() => handleStreamChange(s)}
+                className={`px-2.5 py-1.5 rounded-md text-xs transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   selectedStream === s
                     ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
                     : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
@@ -188,6 +305,61 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                 {s}
               </button>
             ))}
+          </div>
+
+          {/* Honours Subject Selector */}
+          <div className="flex items-center gap-2 bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-1.5 text-xs text-cobalt-900">
+            <GraduationCap className="w-3.5 h-3.5 text-cobalt-700 shrink-0" />
+            <span className="font-bold text-cobalt-950 whitespace-nowrap">Honours:</span>
+            <select
+              value={selectedHonours}
+              onChange={(e) => setSelectedHonours(e.target.value)}
+              className="bg-transparent text-cobalt-950 font-bold focus:outline-none cursor-pointer min-w-[140px]"
+              aria-label="Filter by Honours Subject"
+            >
+              <option value="All">All Honours Subjects</option>
+              {honoursOptions.map((subj) => (
+                <option key={subj} value={subj}>
+                  {subj}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Middle Row: Sort & Reset */}
+        <div className="flex flex-wrap items-center gap-2.5 pt-1 border-t border-cobalt-200/80">
+          {/* Sort By */}
+          <div className="flex items-center gap-1.5 bg-snow-200 border border-cobalt-200 rounded-lg px-2.5 py-1.5 text-xs">
+            <span className="font-semibold text-cobalt-700">Sort:</span>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortOption)}
+              className="bg-transparent text-cobalt-950 font-bold focus:outline-none cursor-pointer"
+              aria-label="Sort candidates"
+            >
+              <option value="rank">Spot Rank</option>
+              <option value="percentage_desc">Mark % (High to Low)</option>
+              <option value="name_asc">Applicant Name (A–Z)</option>
+              <option value="honours_asc">Honours (A–Z)</option>
+            </select>
+          </div>
+
+          {/* Count & Reset */}
+          <div className="ml-auto flex items-center gap-2">
+            <span className="text-[11px] font-mono font-bold text-cobalt-800 bg-snow-200 border border-cobalt-200 px-2.5 py-1.5 rounded-lg tabular-nums">
+              {filteredRecords.length} of {spotBaseRecords.length} Candidates
+            </span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -198,11 +370,12 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search Spot/Waitlist by Barcode Number, Name, Mobile, Email, or Subject..."
+            placeholder="Search by Barcode Number, Name, Mobile, Email, or Honours Subject..."
             className="w-full bg-snow-200 border border-cobalt-200 rounded-lg pl-9 pr-16 py-2 text-xs text-cobalt-950 placeholder-cobalt-500 focus:outline-none focus:border-cobalt-600"
           />
           {searchQuery && (
             <button
+              type="button"
               onClick={() => setSearchQuery('')}
               className="absolute right-2 top-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 cursor-pointer"
             >
@@ -212,14 +385,14 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
         </div>
       </div>
 
-      {/* Spot / Waiting Candidate Table */}
+      {/* Spot Candidate Table */}
       <div className="bg-snow-50 border border-cobalt-200 rounded-xl overflow-hidden shadow-lg">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 text-snow-50 font-bold">
               <tr>
                 <th className="py-3 px-4 font-mono">
-                  {activeSubTab === 'waiting' ? 'Wait Pos.' : 'Spot Rank'}
+                  Waiting / Spot Rank
                 </th>
                 <th className="py-3 px-4 font-mono">Barcode Number</th>
                 <th className="py-3 px-4">Candidate Details</th>
@@ -227,26 +400,43 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                 <th className="py-3 px-4">Stream & Honours</th>
                 <th className="py-3 px-4 font-mono">Quota & %</th>
                 <th className="py-3 px-4">Status & Reporting</th>
-                <th className="py-3 px-4 text-right">Action</th>
+                {canEdit && <th className="py-3 px-4 text-right">Edit</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-cobalt-100 text-cobalt-900">
               {filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-cobalt-700">
+                  <td colSpan={canEdit ? 8 : 7} className="py-12 text-center text-cobalt-700">
                     <div className="flex flex-col items-center gap-2">
                       <AlertCircle className="w-8 h-8 text-cobalt-500" />
                       <span>
-                        No candidates found in {activeSubTab === 'spot' ? 'Spot Admission' : 'Waiting List'} matching the filter.
+                        {hasActiveFilters
+                          ? 'No Spot Reporting or Waiting List candidates match the selected Stream, Honours, or filters.'
+                          : 'No candidates found in Spot Admission.'}
                       </span>
                     </div>
                   </td>
                 </tr>
               ) : (
-                filteredRecords.map((c) => (
+                filteredRecords.map((c) => {
+                  const rawWaiting =
+                    c.waitingRank !== undefined &&
+                    c.waitingRank !== null &&
+                    String(c.waitingRank).trim() !== ''
+                      ? String(c.waitingRank).trim()
+                      : '';
+                  const rankDisplay = rawWaiting
+                    ? /^\d+$/.test(rawWaiting)
+                      ? `WL-#${rawWaiting}`
+                      : rawWaiting
+                    : c.roundType === 'waiting_list'
+                    ? `WL-#${c.rank}`
+                    : `Spot-#${c.rank}`;
+
+                  return (
                   <tr key={c.id} className="hover:bg-cobalt-50/70 transition-colors group">
                     <td className="py-3.5 px-4 font-mono font-bold text-cobalt-950 tabular-nums">
-                      {activeSubTab === 'waiting' ? `WL-#${c.rank}` : `Spot-#${c.rank}`}
+                      {rankDisplay}
                     </td>
 
                     <td className="py-3.5 px-4 font-mono whitespace-nowrap">
@@ -269,8 +459,16 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                     </td>
 
                     <td className="py-3.5 px-4 whitespace-nowrap">
-                      <div className="font-semibold text-cobalt-950">
-                        {c.name}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold text-cobalt-950">
+                          {c.applicantName || c.name}
+                        </span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-900 font-mono font-bold">
+                          {formatPhaseLabel(getRecordPhase(c))}
+                        </span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-snow-200 border border-cobalt-200 text-cobalt-800 font-mono">
+                          {formatRoundLabel(c.roundType)}
+                        </span>
                       </div>
                       <div className="text-[11px] text-cobalt-700 font-mono">
                         {c.notes || 'Spot verification scheduled'}
@@ -281,7 +479,7 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                       <div className="flex flex-col gap-0.5 text-[11px]">
                         <span className="flex items-center gap-1 text-cobalt-900 font-mono">
                           <Phone className="w-3 h-3 text-cobalt-600" />
-                          {c.mobile}
+                          {c.mobileNumber || c.mobile}
                         </span>
                         <span className="flex items-center gap-1 text-cobalt-700 truncate max-w-[180px]">
                           <Mail className="w-3 h-3 text-cobalt-600" />
@@ -291,7 +489,7 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                     </td>
 
                     <td className="py-3.5 px-4 whitespace-nowrap">
-                      <div className="font-semibold text-cobalt-950">{c.subject}</div>
+                      <div className="font-semibold text-cobalt-950">{c.majorSubject || c.subject}</div>
                       <div className="text-[11px] text-cobalt-700">{c.stream}</div>
                     </td>
 
@@ -300,7 +498,7 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                         {c.percentage.toFixed(2)}%
                       </div>
                       <div className="text-[11px] text-cobalt-700 font-mono">
-                        Quota: {c.category}
+                        Quota: {c.socialCategory || c.category}
                       </div>
                     </td>
 
@@ -332,22 +530,142 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                       </div>
                     </td>
 
-                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                      <button
-                        onClick={() => onSelectCandidate(c)}
-                        className="px-3 py-1.5 text-xs font-bold rounded-lg bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-acid-400 hover:to-acid-500 hover:text-cobalt-950 text-snow-50 transition-all inline-flex items-center gap-1 ml-auto whitespace-nowrap cursor-pointer shadow-sm"
-                      >
-                        <span>View / Upload</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </button>
-                    </td>
+                    {canEdit && (
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(c)}
+                          className="px-3 py-1.5 text-xs font-bold rounded-lg bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-acid-400 hover:to-acid-500 hover:text-cobalt-950 text-snow-50 transition-all inline-flex items-center gap-1.5 ml-auto whitespace-nowrap cursor-pointer shadow-sm"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                      </td>
+                    )}
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </div>
+
+      {/* Edit Mark (%) Modal (Admin & OIC Spot Reporting Only) */}
+      {canEdit && editingCandidate && (
+        <div
+          className="fixed inset-0 z-50 bg-cobalt-950/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-spot-candidate-title"
+        >
+          <div className="bg-snow-50 border border-cobalt-200 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden my-auto">
+            <div className="bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 px-5 py-4 flex items-center justify-between">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-widest text-acid-300">
+                  Admin / OIC Spot Reporting Editor
+                </div>
+                <h3
+                  id="edit-spot-candidate-title"
+                  className="text-lg font-bold text-snow-50 font-outfit"
+                >
+                  Edit Candidate Mark (%)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeEditModal}
+                disabled={isSavingEdit}
+                className="p-1.5 rounded-lg bg-cobalt-900/50 hover:bg-cobalt-900 text-snow-50 transition-colors cursor-pointer disabled:opacity-50"
+                aria-label="Close edit dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEdit} className="p-5 space-y-4">
+              {editError && (
+                <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-lg px-3.5 py-2 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              {/* Read-only Candidate Details */}
+              <div className="bg-snow-200/80 border border-cobalt-200 rounded-xl p-3.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cobalt-700 font-semibold">Applicant Name</span>
+                  <span className="font-bold text-cobalt-950 text-right">
+                    {editingCandidate.applicantName || editingCandidate.name}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cobalt-700 font-semibold">Barcode Number</span>
+                  <span className="font-mono font-bold text-cobalt-950">
+                    {editingCandidate.barcodeNumber}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cobalt-700 font-semibold">Stream &amp; Honours</span>
+                  <span className="font-semibold text-cobalt-950 text-right">
+                    {editingCandidate.stream} · {editingCandidate.majorSubject || editingCandidate.subject}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cobalt-700 font-semibold">Category / Quota</span>
+                  <span className="font-mono font-semibold text-cobalt-950">
+                    {editingCandidate.socialCategory || editingCandidate.category}
+                  </span>
+                </div>
+              </div>
+
+              {/* Editable Mark (%) Input Only */}
+              <div className="text-xs">
+                <label
+                  htmlFor="spot-edit-mark-input"
+                  className="block font-bold text-cobalt-900 mb-1.5"
+                >
+                  Mark (%) <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="spot-edit-mark-input"
+                  type="number"
+                  required
+                  autoFocus
+                  min={0}
+                  max={100}
+                  step="0.01"
+                  value={editPercentage}
+                  onChange={(e) => setEditPercentage(e.target.value)}
+                  className="w-full bg-snow-200 border-2 border-cobalt-400 focus:border-cobalt-700 rounded-lg px-3.5 py-2.5 text-sm text-cobalt-950 font-mono font-bold focus:outline-none"
+                />
+                <p className="text-[11px] text-cobalt-700 mt-1.5">
+                  Only Mark (%) can be edited. All other candidate details are locked.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-cobalt-200">
+                <button
+                  type="button"
+                  onClick={closeEditModal}
+                  disabled={isSavingEdit}
+                  className="px-4 py-2 rounded-lg border border-cobalt-300 bg-snow-100 hover:bg-snow-200 text-xs font-bold text-cobalt-900 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingEdit}
+                  className="px-4 py-2 rounded-lg bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-xs font-bold text-cobalt-950 transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-60"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{isSavingEdit ? 'Saving...' : 'Save Mark (%)'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

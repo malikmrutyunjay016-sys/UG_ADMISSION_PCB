@@ -142,7 +142,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-[11px] font-bold text-cobalt-950 uppercase tracking-wider flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-cobalt-600" />
-                <span>Select Login Set (2 Verifying Officers + 4 OIC Sets)</span>
+                <span>Select Login Set (2 Verifying Officers + 6 OIC Sets)</span>
               </span>
               <span className="text-[10px] text-cobalt-950 bg-acid-400 px-2 py-0.5 rounded font-mono font-bold">
                 1-Click Auto-Fill
@@ -270,6 +270,48 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   </div>
                   <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_rep_2' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
                     oic.reporting2 (Report@2026B)
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            {/* OIC Spot Reporting Section */}
+            <div className="space-y-1 pt-1">
+              <span className="text-[10px] font-bold text-cobalt-700 uppercase tracking-wider block">
+                OIC Spot Reporting Desks
+              </span>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => handleQuickSelect('oic_spot_1')}
+                  className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
+                    selectedQuickAccount === 'oic_spot_1'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
+                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
+                  }`}
+                >
+                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'oic_spot_1' ? 'text-cobalt-950' : 'text-snow-50'}`}>
+                    OIC Spot 1 (Sci &amp; Comm)
+                  </div>
+                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_spot_1' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
+                    oic.spot1 (Pass: Spot@2026A)
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleQuickSelect('oic_spot_2')}
+                  className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
+                    selectedQuickAccount === 'oic_spot_2'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
+                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
+                  }`}
+                >
+                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'oic_spot_2' ? 'text-cobalt-950' : 'text-snow-50'}`}>
+                    OIC Spot 2 (Arts &amp; SF)
+                  </div>
+                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_spot_2' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
+                    oic.spot2 (Pass: Spot@2026B)
                   </div>
                 </button>
               </div>

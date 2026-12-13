@@ -79,3 +79,17 @@ export async function deleteNoticeFile(noticeId: string): Promise<void> {
     // ignore
   }
 }
+
+export async function clearAllNoticeFiles(): Promise<void> {
+  try {
+    const db = await openFilesDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // ignore
+  }
+}

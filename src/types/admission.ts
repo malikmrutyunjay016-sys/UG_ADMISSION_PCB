@@ -1,8 +1,11 @@
 export type StreamType = 'Science' | 'Arts' | 'Commerce' | 'Self-Financing';
 
+export type PhaseType = 'phase_1' | 'phase_2' | 'phase_3';
+
 export type RoundType = 
   | 'selection_round_1' 
   | 'selection_round_2' 
+  | 'selection_round_3'
   | 'spot_round_1' 
   | 'spot_round_2' 
   | 'waiting_list';
@@ -18,6 +21,23 @@ export type CandidateStatus =
   | 'Admission Confirmed' 
   | 'Absent'
   | 'Rejected';
+
+export type MilestoneStatus = 'Completed' | 'Pending' | 'Hold' | 'Rejected';
+
+export interface MilestoneStepData {
+  completed: boolean;
+  status: MilestoneStatus;
+  completedAt: string;
+  details: string;
+  reference: string;
+}
+
+export interface StudentMilestones {
+  provisionalSelection: MilestoneStepData;
+  reportAtCollege: MilestoneStepData;
+  physicalDocumentVerification: MilestoneStepData;
+  finalRollNumberAllocation: MilestoneStepData;
+}
 
 export interface MeritRecord {
   id: string;
@@ -38,17 +58,22 @@ export interface MeritRecord {
 
   // System & Flow Fields:
   email: string;
+  phase?: PhaseType;          // Admission Phase (phase_1, phase_2, phase_3)
   roundType: RoundType;
   category: string;           // Fallback / standard category
   rank: number;
+  waitingRank?: string;       // Spot / Waiting List rank (e.g. "1", "12", "WL-05")
   status: CandidateStatus;
   reportingDate?: string;
   reportingTime?: string;
-  tokenNumber?: number;        // Fixed daily token number assigned upon reporting (preserved permanently)
+  tokenNumber?: number;        // Daily token number assigned upon reporting (0 when removed on undo)
   tokenDate?: string;          // Standardized date key (YYYY-MM-DD) for token sequence scope
+  retiredDailyTokens?: Array<{ tokenNumber: number; tokenDate: string }>; // Tokens removed via undo and retired for that day
   rollNumber?: string;         // College Class Roll Number (e.g. BS26-001, BA26-045, BC26-012)
   rollAllottedAt?: string;     // Timestamp when roll number was allotted
   rollAllottedBy?: string;     // Officer name who allotted roll number
+  milestones?: StudentMilestones; // Persisted 4-stage e-Admission milestone progress
+  spotDestination?: 'oic_spot_console' | 'spot_waiting_list'; // Routes Spot Reporting uploads to OIC Spot Reporting Console
   notes?: string;
   updatedAt?: string;
 }

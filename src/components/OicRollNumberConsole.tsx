@@ -1,7 +1,20 @@
 import React, { useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { MeritRecord } from '../types/admission';
 import { isVerifiedForRollAllotment } from '../utils/authCredentials';
+import { syncRecordMilestones } from '../utils/milestoneManager';
 import { exportCandidatesToExcel } from '../utils/excelParser';
+import {
+  ROLL_NUMBER_STREAMS,
+  RollStreamKey,
+  StreamRollCountersMap,
+  classifyCandidateRollStream,
+  getDefaultRollCounters,
+  getNextRollNumberForStream,
+  getStreamDefinition,
+  parseRollNumberInput,
+  advanceCounterWithAssignedRoll,
+} from '../utils/rollNumberManager';
 import { AdminSession } from './AdminLoginModal';
 import {
   Hash,
@@ -20,12 +33,17 @@ import {
   UserCheck,
   Edit3,
   FileCheck2,
+  SlidersHorizontal,
+  Save,
+  Lock,
 } from 'lucide-react';
 
 interface OicRollNumberConsoleProps {
   records: MeritRecord[];
   onUpdateRecord: (updated: MeritRecord) => Promise<void>;
   onBatchUpdateRecords?: (updated: MeritRecord[]) => Promise<void>;
+  rollCounters?: StreamRollCountersMap;
+  onSaveRollCounters?: (nextCounters: StreamRollCountersMap) => Promise<void>;
   adminSession: AdminSession | null;
   isAdmin: boolean;
   onClose?: () => void;
@@ -37,9 +55,15 @@ interface OicRollNumberConsoleProps {
 export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
   records,
   onUpdateRecord,
+  onBatchUpdateRecords,
+  rollCounters: propRollCounters,
+  onSaveRollCounters,
   adminSession,
+  isAdmin,
   onClose,
 }) => {
+  const rollCounters = propRollCounters || getDefaultRollCounters();
+
   const [searchQuery, setSearchQuery] = useState('');
   const [streamFilter, setStreamFilter] = useState<string>('All');
   const [statusFilter, setStatusFilter] = useState<string>('All');
@@ -54,8 +78,29 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
 
   const [isBatchAutoAllotOpen, setIsBatchAutoAllotOpen] = useState(false);
 
+  // Admin Last Used Roll Numbers modal state
+  const [isRollCountersModalOpen, setIsRollCountersModalOpen] = useState(false);
+  const [draftRollInputs, setDraftRollInputs] = useState<Record<RollStreamKey, string>>(() => {
+    const initial = {} as Record<RollStreamKey, string>;
+    ROLL_NUMBER_STREAMS.forEach((def) => {
+      initial[def.key] = '';
+    });
+    return initial;
+  });
+  const [isSavingCounters, setIsSavingCounters] = useState(false);
+
   const verifiedApplicants = useMemo(() => {
     return records.filter(isVerifiedForRollAllotment);
+  }, [records]);
+
+  const occupiedRollNumbers = useMemo(() => {
+    const set = new Set<string>();
+    records.forEach((r) => {
+      if (r.rollNumber && r.rollNumber.trim()) {
+        set.add(r.rollNumber.trim().toUpperCase());
+      }
+    });
+    return set;
   }, [records]);
 
   const availableSubjects = useMemo(() => {
@@ -68,41 +113,62 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
   }, [verifiedApplicants]);
 
   const getSuggestedRollNo = (candidate: MeritRecord) => {
-    const stream = candidate.stream;
-    const yearPrefix = '26';
-    let streamCode = 'BS';
-    if (stream === 'Arts') streamCode = 'BA';
-    else if (stream === 'Commerce') streamCode = 'BC';
-    else if (stream === 'Self-Financing') streamCode = 'SF';
+    const streamKey = classifyCandidateRollStream(candidate);
+    return getNextRollNumberForStream(streamKey, rollCounters, occupiedRollNumbers).rollNumber;
+  };
 
-    const streamRecords = records.filter(
-      (r) => r.stream === stream && r.rollNumber && r.rollNumber.startsWith(`${streamCode}${yearPrefix}-`)
-    );
-
-    const usedNumbers = new Set<number>();
-    streamRecords.forEach((r) => {
-      if (r.rollNumber) {
-        const parts = r.rollNumber.split('-');
-        if (parts.length === 2) {
-          const n = parseInt(parts[1], 10);
-          if (!isNaN(n)) usedNumbers.add(n);
-        }
-      }
+  const openRollCountersModal = () => {
+    const drafts = {} as Record<RollStreamKey, string>;
+    ROLL_NUMBER_STREAMS.forEach((def) => {
+      const entry = rollCounters[def.key];
+      drafts[def.key] = entry?.lastUsedRoll || '';
     });
+    setDraftRollInputs(drafts);
+    setIsRollCountersModalOpen(true);
+  };
 
-    let nextSeq = 1;
-    while (usedNumbers.has(nextSeq)) {
-      nextSeq++;
+  const handleSaveRollCountersModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !onSaveRollCounters) return;
+    setIsSavingCounters(true);
+    try {
+      const nextCounters = {} as StreamRollCountersMap;
+      ROLL_NUMBER_STREAMS.forEach((def) => {
+        const current = rollCounters[def.key];
+        const defaultPrefix = current?.prefix || def.defaultPrefix;
+        const defaultPad = current?.padLength || def.defaultPadLength;
+        nextCounters[def.key] = parseRollNumberInput(
+          draftRollInputs[def.key] || '',
+          defaultPrefix,
+          defaultPad
+        );
+      });
+      await onSaveRollCounters(nextCounters);
+      setIsRollCountersModalOpen(false);
+      setNotification({
+        type: 'success',
+        message: 'Updated last used roll numbers for all 9 streams. Roll number assignment will continue from these values.',
+      });
+      setTimeout(() => setNotification(null), 5000);
+    } catch {
+      setNotification({
+        type: 'error',
+        message: 'Failed to save stream roll number settings to database.',
+      });
+    } finally {
+      setIsSavingCounters(false);
     }
-
-    const nextNumStr = String(nextSeq).padStart(3, '0');
-    return `${streamCode}${yearPrefix}-${nextNumStr}`;
   };
 
   const filteredApplicants = useMemo(() => {
     return verifiedApplicants
       .filter((r) => {
-        if (streamFilter !== 'All' && r.stream !== streamFilter) return false;
+        if (streamFilter !== 'All') {
+          const detectedKey = classifyCandidateRollStream(r);
+          if (detectedKey !== streamFilter && r.stream !== streamFilter) {
+            return false;
+          }
+        }
         if (subjectFilter !== 'All' && (r.majorSubject || r.subject) !== subjectFilter) return false;
 
         if (statusFilter !== 'All') {
@@ -126,7 +192,7 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
       })
       .sort((a, b) => {
         if (a.rollNumber && b.rollNumber) {
-          return a.rollNumber.localeCompare(b.rollNumber);
+          return a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true, sensitivity: 'base' });
         }
         if (a.rollNumber) return -1;
         if (b.rollNumber) return 1;
@@ -173,7 +239,7 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
 
     const duplicate = records.find(
       (r) =>
-        r.barcodeNumber !== allottingCandidate.barcodeNumber &&
+        r.id !== allottingCandidate.id &&
         r.rollNumber &&
         r.rollNumber.toUpperCase() === rollTrimmed
     );
@@ -189,18 +255,26 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
     const now = new Date();
     const officerDesc = adminSession ? `${adminSession.name} (${adminSession.desk || 'OIC Roll No'})` : 'OIC Roll Number';
 
-    const updated: MeritRecord = {
-      ...allottingCandidate,
-      rollNumber: rollTrimmed,
-      rollAllottedAt: now.toISOString(),
-      rollAllottedBy: officerDesc,
-      status: isConfirmAdmissionOnAllot ? 'Admission Confirmed' : allottingCandidate.status,
-      notes: `${allottingCandidate.notes || ''} | Roll No ${rollTrimmed} allotted by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`.trim(),
-      updatedAt: now.toISOString(),
-    };
+    const updated = syncRecordMilestones(
+      {
+        ...allottingCandidate,
+        rollNumber: rollTrimmed,
+        rollAllottedAt: now.toISOString(),
+        rollAllottedBy: officerDesc,
+        status: isConfirmAdmissionOnAllot ? 'Admission Confirmed' : allottingCandidate.status,
+        notes: `${allottingCandidate.notes || ''} | Roll No ${rollTrimmed} allotted by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`.trim(),
+        updatedAt: now.toISOString(),
+      },
+      allottingCandidate
+    );
 
     try {
       await onUpdateRecord(updated);
+      const streamKey = classifyCandidateRollStream(allottingCandidate);
+      const nextCounters = advanceCounterWithAssignedRoll(streamKey, rollTrimmed, rollCounters);
+      if (nextCounters !== rollCounters && onSaveRollCounters) {
+        await onSaveRollCounters(nextCounters);
+      }
       setNotification({
         type: 'success',
         message: `College Roll No ${rollTrimmed} successfully allotted to ${allottingCandidate.applicantName || allottingCandidate.name}!`,
@@ -215,26 +289,40 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
   };
 
   const handleQuickAllot = async (candidate: MeritRecord) => {
-    const suggested = getSuggestedRollNo(candidate);
+    const streamKey = classifyCandidateRollStream(candidate);
+    const { rollNumber: suggested, updatedCounter } = getNextRollNumberForStream(
+      streamKey,
+      rollCounters,
+      occupiedRollNumbers
+    );
     setIsSubmitting(true);
     const now = new Date();
     const officerDesc = adminSession ? `${adminSession.name}` : 'OIC Roll Number';
 
-    const updated: MeritRecord = {
-      ...candidate,
-      rollNumber: suggested,
-      rollAllottedAt: now.toISOString(),
-      rollAllottedBy: officerDesc,
-      status: 'Admission Confirmed',
-      notes: `${candidate.notes || ''} | Roll No ${suggested} allotted by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`.trim(),
-      updatedAt: now.toISOString(),
-    };
+    const updated = syncRecordMilestones(
+      {
+        ...candidate,
+        rollNumber: suggested,
+        rollAllottedAt: now.toISOString(),
+        rollAllottedBy: officerDesc,
+        status: 'Admission Confirmed',
+        notes: `${candidate.notes || ''} | Roll No ${suggested} allotted by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`.trim(),
+        updatedAt: now.toISOString(),
+      },
+      candidate
+    );
 
     try {
       await onUpdateRecord(updated);
+      if (onSaveRollCounters) {
+        await onSaveRollCounters({
+          ...rollCounters,
+          [streamKey]: updatedCounter,
+        });
+      }
       setNotification({
         type: 'success',
-        message: `Roll No ${suggested} allotted & Admission Confirmed for ${candidate.applicantName || candidate.name}.`,
+        message: `Roll No ${suggested} (${getStreamDefinition(streamKey).label}) allotted & Admission Confirmed for ${candidate.applicantName || candidate.name}.`,
       });
       setTimeout(() => setNotification(null), 4000);
     } catch {
@@ -249,15 +337,18 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
     const now = new Date();
     const officerDesc = adminSession ? `${adminSession.name}` : 'OIC Roll Number';
 
-    const updated: MeritRecord = {
-      ...candidate,
-      rollNumber: undefined,
-      rollAllottedAt: undefined,
-      rollAllottedBy: undefined,
-      status: 'Reported & Verified',
-      notes: `Roll Number allotment revoked by ${officerDesc} on ${now.toLocaleDateString('en-IN')}. Returned to unallotted verified queue.`,
-      updatedAt: now.toISOString(),
-    };
+    const updated = syncRecordMilestones(
+      {
+        ...candidate,
+        rollNumber: '',
+        rollAllottedAt: '',
+        rollAllottedBy: '',
+        status: 'Reported & Verified',
+        notes: `Roll Number allotment revoked by ${officerDesc} on ${now.toLocaleDateString('en-IN')}. Returned to unallotted verified queue.`,
+        updatedAt: now.toISOString(),
+      },
+      candidate
+    );
 
     try {
       await onUpdateRecord(updated);
@@ -274,7 +365,12 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
   };
 
   const handleBatchAutoAllotAll = async () => {
-    const unassigned = verifiedApplicants.filter((r) => !r.rollNumber);
+    const unassigned = [...verifiedApplicants.filter((r) => !r.rollNumber)].sort((a, b) => {
+      const tokA = a.tokenNumber || 9999;
+      const tokB = b.tokenNumber || 9999;
+      if (tokA !== tokB) return tokA - tokB;
+      return b.percentage - a.percentage;
+    });
     if (unassigned.length === 0) {
       setNotification({ type: 'error', message: 'No unassigned verified candidates found.' });
       return;
@@ -282,59 +378,57 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
 
     setIsSubmitting(true);
     try {
-      const streamCounters: Record<string, number> = {
-        Science: 0,
-        Arts: 0,
-        Commerce: 0,
-        'Self-Financing': 0,
-      };
-
-      ['Science', 'Arts', 'Commerce', 'Self-Financing'].forEach((st) => {
-        const existing = records.filter((r) => r.stream === st && r.rollNumber);
-        let maxVal = 0;
-        existing.forEach((r) => {
-          if (r.rollNumber) {
-            const parts = r.rollNumber.split('-');
-            if (parts.length === 2) {
-              const num = parseInt(parts[1], 10);
-              if (!isNaN(num) && num > maxVal) maxVal = num;
-            }
-          }
-        });
-        streamCounters[st] = maxVal;
-      });
+      let workingCounters: StreamRollCountersMap = { ...rollCounters };
+      const workingOccupied = new Set<string>(occupiedRollNumbers);
 
       const now = new Date();
       const officerDesc = adminSession ? `${adminSession.name} (${adminSession.desk || 'OIC Roll No'})` : 'OIC Roll Number';
+      const updatedBatch: MeritRecord[] = [];
 
       for (const cand of unassigned) {
-        const stream = cand.stream || 'Science';
-        const nextIdx = (streamCounters[stream] || 0) + 1;
-        streamCounters[stream] = nextIdx;
-
-        let streamCode = 'BS';
-        if (stream === 'Arts') streamCode = 'BA';
-        else if (stream === 'Commerce') streamCode = 'BC';
-        else if (stream === 'Self-Financing') streamCode = 'SF';
-
-        const rollVal = `${streamCode}26-${String(nextIdx).padStart(3, '0')}`;
-
-        const updated: MeritRecord = {
-          ...cand,
-          rollNumber: rollVal,
-          rollAllottedAt: now.toISOString(),
-          rollAllottedBy: officerDesc,
-          status: 'Admission Confirmed',
-          notes: `${cand.notes || ''} | Batch Roll No ${rollVal} allotted by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`.trim(),
-          updatedAt: now.toISOString(),
+        const streamKey = classifyCandidateRollStream(cand);
+        const { rollNumber: rollVal, updatedCounter } = getNextRollNumberForStream(
+          streamKey,
+          workingCounters,
+          workingOccupied
+        );
+        workingOccupied.add(rollVal.toUpperCase());
+        workingCounters = {
+          ...workingCounters,
+          [streamKey]: updatedCounter,
         };
 
-        await onUpdateRecord(updated);
+        updatedBatch.push(
+          syncRecordMilestones(
+            {
+              ...cand,
+              rollNumber: rollVal,
+              rollAllottedAt: now.toISOString(),
+              rollAllottedBy: officerDesc,
+              status: 'Admission Confirmed',
+              notes: `${cand.notes || ''} | Batch Roll No ${rollVal} allotted by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`.trim(),
+              updatedAt: now.toISOString(),
+            },
+            cand
+          )
+        );
+      }
+
+      if (onBatchUpdateRecords) {
+        await onBatchUpdateRecords(updatedBatch);
+      } else {
+        for (const item of updatedBatch) {
+          await onUpdateRecord(item);
+        }
+      }
+
+      if (onSaveRollCounters) {
+        await onSaveRollCounters(workingCounters);
       }
 
       setNotification({
         type: 'success',
-        message: `Successfully batch allotted roll numbers & confirmed admission for ${unassigned.length} verified candidates!`,
+        message: `Successfully batch allotted roll numbers continuing from stream counters & confirmed admission for ${unassigned.length} verified candidates!`,
       });
       setIsBatchAutoAllotOpen(false);
       setTimeout(() => setNotification(null), 5000);
@@ -507,10 +601,12 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
               onChange={(e) => setStreamFilter(e.target.value)}
               className="bg-transparent text-xs text-cobalt-950 focus:outline-none font-semibold cursor-pointer"
             >
-              <option value="All">All Streams</option>
-              <option value="Science">Science (BS26)</option>
-              <option value="Arts">Arts (BA26)</option>
-              <option value="Commerce">Commerce (BC26)</option>
+              <option value="All">All Roll Streams</option>
+              {ROLL_NUMBER_STREAMS.map((st) => (
+                <option key={st.key} value={st.key}>
+                  {st.label}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -531,11 +627,29 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
             </div>
           )}
 
+          <button
+            type="button"
+            onClick={openRollCountersModal}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-xs ${
+              isAdmin
+                ? 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-900 hover:to-cobalt-800 text-snow-50 border border-cobalt-600'
+                : 'bg-snow-200 hover:bg-cobalt-50 text-cobalt-900 border border-cobalt-300'
+            }`}
+            title={
+              isAdmin
+                ? 'Update last used roll numbers across all 9 streams'
+                : 'View current last used roll numbers per stream'
+            }
+          >
+            <SlidersHorizontal className={`w-3.5 h-3.5 ${isAdmin ? 'text-acid-400' : 'text-cobalt-700'}`} />
+            <span>{isAdmin ? 'Update Last Used Roll Nos' : 'Stream Roll Counters'}</span>
+          </button>
+
           {stats.unassigned > 0 && (
             <button
               onClick={() => setIsBatchAutoAllotOpen(true)}
               className="px-3.5 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-lg text-xs transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
-              title="Automatically assign sequential roll numbers to all pending verified applicants"
+              title="Automatically assign sequential roll numbers continuing from each stream's last used roll number"
             >
               <Sparkles className="w-3.5 h-3.5 text-cobalt-950" />
               <span>Auto-Allot ({stats.unassigned})</span>
@@ -659,8 +773,13 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
                           <span className="text-cobalt-400 mx-1">·</span>
                           <span className="text-cobalt-800 font-medium">{candidate.majorSubject || candidate.subject}</span>
                         </div>
-                        <div className="text-[10px] text-cobalt-700 font-sans">
-                          {candidate.boardName || 'CHSE, Odisha'}
+                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-[10px] font-mono font-semibold text-cobalt-800">
+                            {getStreamDefinition(classifyCandidateRollStream(candidate)).label}
+                          </span>
+                          <span className="text-[10px] text-cobalt-600 font-sans">
+                            {candidate.boardName || 'CHSE, Odisha'}
+                          </span>
                         </div>
                       </td>
 
@@ -905,26 +1024,29 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
                 Batch Auto-Allot Roll Numbers?
               </h3>
               <p className="text-xs text-cobalt-800 leading-relaxed">
-                This will assign unique sequential roll numbers (e.g.{' '}
-                <span className="text-cobalt-950 font-mono font-bold">BS26-001</span>,{' '}
-                <span className="text-cobalt-950 font-mono font-bold">BA26-001</span>) to all{' '}
+                This will assign sequential roll numbers continuing from each stream&apos;s last used roll number to all{' '}
                 <strong className="text-cobalt-950 font-mono">{stats.unassigned}</strong> verified applicants currently awaiting roll allotment and mark their admissions as confirmed.
               </p>
             </div>
 
-            <div className="p-3 bg-snow-200 border border-cobalt-200 rounded-xl space-y-1 text-xs font-mono text-cobalt-900">
-              <div className="flex justify-between">
-                <span>Science Stream Prefix:</span>
-                <span className="text-cobalt-950 font-bold">BS26-XXX</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Arts Stream Prefix:</span>
-                <span className="text-cobalt-950 font-bold">BA26-XXX</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Commerce Stream Prefix:</span>
-                <span className="text-cobalt-950 font-bold">BC26-XXX</span>
-              </div>
+            <div className="p-3 bg-snow-200 border border-cobalt-200 rounded-xl space-y-1.5 text-xs font-mono text-cobalt-900 max-h-52 overflow-y-auto">
+              {ROLL_NUMBER_STREAMS.map((def) => {
+                const counter = rollCounters[def.key];
+                const nextRoll = getNextRollNumberForStream(
+                  def.key,
+                  rollCounters,
+                  occupiedRollNumbers
+                ).rollNumber;
+                return (
+                  <div key={def.key} className="flex items-center justify-between gap-2">
+                    <span className="font-sans font-semibold text-cobalt-800 truncate">{def.label}:</span>
+                    <span className="text-cobalt-950 font-bold shrink-0">
+                      {counter?.lastUsedRoll ? `${counter.lastUsedRoll} -> ` : 'Next: '}
+                      {nextRoll}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
 
             <div className="flex items-center justify-end gap-2.5 pt-2">
@@ -948,6 +1070,162 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
           </div>
         </div>
       )}
+
+      {/* Admin Last Used Roll Numbers by Stream Modal */}
+      {isRollCountersModalOpen &&
+        createPortal(
+          <div className="fixed inset-0 z-[9999] bg-cobalt-950/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
+            <form
+              onSubmit={handleSaveRollCountersModal}
+              className="bg-snow-50 border border-cobalt-200 rounded-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl my-auto"
+            >
+              <div className="p-5 border-b border-cobalt-500/30 bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 text-snow-50 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-acid-400 to-acid-500 flex items-center justify-center text-cobalt-950 shrink-0 shadow-sm">
+                    <SlidersHorizontal className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-snow-50 font-outfit flex items-center gap-2 flex-wrap">
+                      <span>Last Used Roll Numbers by Stream</span>
+                      {!isAdmin && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cobalt-900/70 border border-cobalt-400/50 text-[10px] font-mono text-acid-300">
+                          <Lock className="w-3 h-3" />
+                          <span>Admin Only (Read-Only)</span>
+                        </span>
+                      )}
+                    </h3>
+                    <p className="text-[11px] text-cobalt-100 mt-0.5">
+                      Set the last allotted roll number for each of the 9 college streams. New roll allotments automatically continue from the next number.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIsRollCountersModalOpen(false)}
+                  className="p-1.5 bg-cobalt-900/70 hover:bg-acid-400 hover:text-cobalt-950 text-snow-50 rounded-lg transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
+                <div className="bg-snow-200 border border-cobalt-200 rounded-xl p-3 text-xs text-cobalt-800">
+                  Enter either a full roll number (e.g. <span className="font-mono font-bold text-cobalt-950">BA26-045</span>,{' '}
+                  <span className="font-mono font-bold text-cobalt-950">PS26-019</span>) or just the last serial number (e.g.{' '}
+                  <span className="font-mono font-bold text-cobalt-950">45</span>). Leave blank or <span className="font-mono font-bold text-cobalt-950">0</span> to start from 001.
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {ROLL_NUMBER_STREAMS.map((def) => {
+                    const current = rollCounters[def.key];
+                    const draftVal = draftRollInputs[def.key] ?? '';
+                    const parsedPreview = parseRollNumberInput(
+                      draftVal,
+                      current?.prefix || def.defaultPrefix,
+                      current?.padLength || def.defaultPadLength
+                    );
+                    const previewNext = getNextRollNumberForStream(
+                      def.key,
+                      { ...rollCounters, [def.key]: parsedPreview },
+                      occupiedRollNumbers
+                    ).rollNumber;
+
+                    return (
+                      <div
+                        key={def.key}
+                        className="bg-snow-200 border border-cobalt-200 rounded-xl p-3.5 space-y-2"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-cobalt-950 font-outfit">
+                              {def.label}
+                            </span>
+                            <span className="text-[10px] font-mono font-semibold text-cobalt-700 bg-snow-50 border border-cobalt-200 px-1.5 py-0.5 rounded">
+                              {def.defaultPrefix}XXX
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-cobalt-700 mt-0.5">{def.hint}</p>
+                        </div>
+
+                        <div>
+                          <label className="text-[10px] font-mono font-bold uppercase text-cobalt-700 block mb-1">
+                            Last Used Roll No
+                          </label>
+                          <input
+                            type="text"
+                            value={draftVal}
+                            disabled={!isAdmin || isSavingCounters}
+                            onChange={(e) =>
+                              setDraftRollInputs((prev) => ({
+                                ...prev,
+                                [def.key]: e.target.value,
+                              }))
+                            }
+                            placeholder={`e.g. ${def.defaultPrefix}025 or 25`}
+                            className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-2.5 py-2 text-xs font-mono font-bold text-cobalt-950 uppercase placeholder-cobalt-400 focus:outline-none focus:border-cobalt-600 disabled:opacity-70"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] font-mono pt-1 border-t border-cobalt-200/80">
+                          <span className="text-cobalt-700">Next to Assign:</span>
+                          <span className="px-2 py-0.5 rounded bg-acid-300 border border-acid-500 text-cobalt-950 font-black">
+                            {previewNext}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="p-4 bg-snow-200 border-t border-cobalt-200 flex flex-wrap items-center justify-between gap-3">
+                {isAdmin ? (
+                  <button
+                    type="button"
+                    disabled={isSavingCounters}
+                    onClick={() => {
+                      const cleared = {} as Record<RollStreamKey, string>;
+                      ROLL_NUMBER_STREAMS.forEach((def) => {
+                        cleared[def.key] = '';
+                      });
+                      setDraftRollInputs(cleared);
+                    }}
+                    className="px-3.5 py-2 bg-snow-50 hover:bg-rose-50 border border-cobalt-300 hover:border-rose-300 text-cobalt-900 hover:text-rose-800 text-xs font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    Reset All to 0
+                  </button>
+                ) : (
+                  <span className="text-xs text-cobalt-700 font-medium">
+                    Only Central Administrators can modify stream roll number counters.
+                  </span>
+                )}
+
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => setIsRollCountersModalOpen(false)}
+                    className="px-4 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+                  >
+                    {isAdmin ? 'Cancel' : 'Close'}
+                  </button>
+
+                  {isAdmin && (
+                    <button
+                      type="submit"
+                      disabled={isSavingCounters}
+                      className="px-5 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-lg text-xs transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-sm"
+                    >
+                      <Save className="w-3.5 h-3.5 text-cobalt-950" />
+                      <span>{isSavingCounters ? 'Saving...' : 'Save Stream Roll Numbers'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

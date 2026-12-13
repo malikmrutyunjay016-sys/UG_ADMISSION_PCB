@@ -10,6 +10,7 @@ interface HeroSectionProps {
 
 export const HeroSection: React.FC<HeroSectionProps> = ({
   onSearchBarcode,
+  onOpenTracker,
 }) => {
   const [searchInput, setSearchInput] = useState('');
 
@@ -17,6 +18,8 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     e.preventDefault();
     if (searchInput.trim()) {
       onSearchBarcode(searchInput.trim());
+    } else {
+      onOpenTracker();
     }
   };
 
@@ -79,11 +82,10 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             </div>
             <div className="space-y-3">
               {[
-                { num: '01', title: 'Phase-I Selection Merit List', status: 'Completed', active: false },
-                { num: '02', title: 'Phase-II Merit & Upgrade', status: 'Completed', active: false },
+                { num: '01', title: 'Provisional Selection', status: 'Merit & Spot Selection', active: false },
+                { num: '02', title: 'Report at College', status: 'Physical Reporting & Token', active: false },
                 { num: '03', title: 'Physical Document Verification', status: 'Ongoing Window', active: true },
-                { num: '04', title: 'Spot Admission & Registration', status: 'Open for Vacancy', active: false },
-                { num: '05', title: 'Final Roll Allocation & Commencement', status: 'Upcoming', active: false },
+                { num: '04', title: 'Final Roll Number Allocation', status: 'Admission Confirmation', active: false },
               ].map((step) => (
                 <div 
                   key={step.num}

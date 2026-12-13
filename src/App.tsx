@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   auth, 
   db, 
@@ -15,6 +15,8 @@ import {
   deleteDoc, 
   doc, 
   getDocs,
+  getDocsFromServer,
+  writeBatch,
   query,
   orderBy,
   limit,
@@ -22,8 +24,16 @@ import {
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
 import { MeritRecord, VacancySeat, DocumentItem, AdmissionNotice } from './types/admission';
 import { INITIAL_MERIT_RECORDS, VACANCY_DATA } from './data/seedData';
-import { syncRecordsWithLedger, isMarkedReportedByOic } from './utils/tokenManager';
-import { saveNoticeFile, deleteNoticeFile } from './utils/noticeFiles';
+import { syncRecordsWithLedger, isMarkedReportedByOic, clearTokenLedger } from './utils/tokenManager';
+import { syncRecordMilestones } from './utils/milestoneManager';
+import { getRecordPhase, isSpotRoundType } from './utils/phaseRoundUtils';
+import {
+  StreamRollCountersMap,
+  getDefaultRollCounters,
+  normalizeRollCounters,
+  ROLL_COUNTERS_STORAGE_KEY,
+} from './utils/rollNumberManager';
+import { saveNoticeFile, deleteNoticeFile, clearAllNoticeFiles } from './utils/noticeFiles';
 import { Navbar, NavTab } from './components/Navbar';
 import { AdmissionNoticesModal } from './components/AdmissionNoticesModal';
 import { HeroSection } from './components/HeroSection';
@@ -37,7 +47,6 @@ import { StatusTrackerModal } from './components/StatusTrackerModal';
 import { OicReportingConsole } from './components/OicReportingConsole';
 import { VerificationOfficerConsole } from './components/VerificationOfficerConsole';
 import { OicRollNumberConsole } from './components/OicRollNumberConsole';
-import { ExcelUploadSection } from './components/ExcelUploadSection';
 import { AdmissionMetrics } from './components/AdmissionMetrics';
 import { Footer } from './components/Footer';
 import { isVerifiedForRollAllotment } from './utils/authCredentials';
@@ -67,20 +76,25 @@ export default function App() {
     }
   });
 
+  const isClearingDbRef = useRef(false);
+
   // Merit records (synced with Firestore and localStorage fallback)
   const [meritRecords, setMeritRecords] = useState<MeritRecord[]>(() => {
     try {
+      if (localStorage.getItem('pcb_db_cleared') === 'true') {
+        return [];
+      }
       const saved = localStorage.getItem('pcb_merit_records');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return syncRecordsWithLedger(parsed);
+          return syncRecordsWithLedger(parsed).map((r) => syncRecordMilestones(r));
         }
       }
     } catch {
       // ignore
     }
-    return syncRecordsWithLedger(INITIAL_MERIT_RECORDS);
+    return syncRecordsWithLedger(INITIAL_MERIT_RECORDS).map((r) => syncRecordMilestones(r));
   });
   const [vacancies] = useState<VacancySeat[]>(VACANCY_DATA);
 
@@ -98,6 +112,19 @@ export default function App() {
     return [];
   });
 
+  // Stream-wise last used roll numbers (synced with Firestore roll_number_settings + localStorage fallback)
+  const [rollCounters, setRollCounters] = useState<StreamRollCountersMap>(() => {
+    try {
+      const saved = localStorage.getItem(ROLL_COUNTERS_STORAGE_KEY);
+      if (saved) {
+        return normalizeRollCounters(JSON.parse(saved));
+      }
+    } catch {
+      // ignore
+    }
+    return getDefaultRollCounters();
+  });
+
   // Auth observer
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
@@ -112,7 +139,11 @@ export default function App() {
   const isAdmin = Boolean(
     adminSession?.role === 'Super Admin' ||
     currentUser?.email === 'malikmrutyunjay016@gmail.com' ||
-    (currentUser && currentUser.email?.endsWith('@panchayatcollege.ac.in') && !currentUser.email?.includes('rollno') && !currentUser.email?.includes('reporting'))
+    (currentUser &&
+      currentUser.email?.endsWith('@panchayatcollege.ac.in') &&
+      !currentUser.email?.includes('rollno') &&
+      !currentUser.email?.includes('reporting') &&
+      !currentUser.email?.includes('spot'))
   );
 
   // Check if current user can access OIC Reporting Console:
@@ -123,6 +154,16 @@ export default function App() {
     adminSession?.role === 'OIC reporting' ||
     currentUser?.email === 'malikmrutyunjay016@gmail.com' ||
     (currentUser && currentUser.email?.toLowerCase().includes('reporting') && currentUser.email?.endsWith('@panchayatcollege.ac.in'))
+  );
+
+  // Check if current user can access OIC Spot Reporting Console:
+  // Strictly restricted to 'OIC spot reporting' officers or central Admin
+  const canAccessOicSpotReporting = Boolean(
+    isAdmin ||
+    adminSession?.role === 'Super Admin' ||
+    adminSession?.role === 'OIC spot reporting' ||
+    currentUser?.email === 'malikmrutyunjay016@gmail.com' ||
+    (currentUser && currentUser.email?.toLowerCase().includes('spot') && currentUser.email?.endsWith('@panchayatcollege.ac.in'))
   );
 
   // Check if current user can access Verification Officer Console:
@@ -148,6 +189,9 @@ export default function App() {
   // Total count of applicants marked reported in OIC reporting console for badge indicator
   const reportingApplicantsCount = meritRecords.filter(isMarkedReportedByOic).length;
 
+  // Total count of candidates in OIC Spot Reporting Console
+  const spotReportingCount = meritRecords.filter((r) => isSpotRoundType(r.roundType)).length;
+
   // Total count of verified applicants transferred to OIC Roll Number Console
   const verifiedApplicantsCount = meritRecords.filter(isVerifiedForRollAllotment).length;
 
@@ -157,6 +201,8 @@ export default function App() {
       setActiveTab('rollno');
     } else if (session.role === 'Verifying Officer') {
       setActiveTab('verification');
+    } else if (session.role === 'OIC spot reporting') {
+      setActiveTab('oic_spot');
     } else if (session.role === 'OIC reporting') {
       setActiveTab('oic');
     } else {
@@ -174,9 +220,19 @@ export default function App() {
   };
 
   // Helper to sanitize Firestore document IDs
-  const getSafeDocId = (rec: { barcodeNumber?: string; id?: string }) => {
-    const raw = (rec.barcodeNumber || rec.id || `rec_${Date.now()}`).trim();
+  const getSafeDocId = (rec: { barcodeNumber?: string; id?: string; roundType?: string }) => {
+    const raw = isSpotRoundType(rec.roundType)
+      ? (rec.id || rec.barcodeNumber || `spot_${Date.now()}`).trim()
+      : (rec.barcodeNumber || rec.id || `rec_${Date.now()}`).trim();
     return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+  };
+
+  // Canonical map key: Selection Rounds deduplicate by barcode; Spot Reporting preserves duplicates by ID
+  const getRecordMapKey = (rec: { id?: string; barcodeNumber?: string; roundType?: string }) => {
+    if (isSpotRoundType(rec.roundType)) {
+      return `SPOT::${(rec.id || rec.barcodeNumber || '').trim()}`;
+    }
+    return (rec.barcodeNumber || rec.id || '').trim().toUpperCase();
   };
 
   // Firestore sync for merit_records with automatic student deduplication
@@ -187,11 +243,52 @@ export default function App() {
       const unsubscribe = onSnapshot(
         recordsCol,
         (snapshot) => {
+          if (isClearingDbRef.current) {
+            return;
+          }
+
+          let isDbCleared = false;
+          let clearedAtMs = 0;
+          try {
+            isDbCleared = localStorage.getItem('pcb_db_cleared') === 'true';
+            if (isDbCleared) {
+              const rawAt = localStorage.getItem('pcb_db_cleared_at');
+              if (rawAt) {
+                const parsedAt = new Date(rawAt).getTime();
+                clearedAtMs = !isNaN(parsedAt) ? parsedAt : Date.now();
+              } else {
+                clearedAtMs = Date.now();
+                localStorage.setItem('pcb_db_cleared_at', new Date(clearedAtMs).toISOString());
+              }
+            }
+          } catch {
+            // ignore
+          }
+
+          if (isDbCleared && snapshot.metadata.fromCache) {
+            setMeritRecords([]);
+            return;
+          }
+
           if (!snapshot.empty) {
             const studentMap = new Map<string, MeritRecord>();
+            const leftoverRefsToDelete: typeof snapshot.docs = [];
+
             snapshot.forEach((docSnap) => {
               const rec = docSnap.data() as MeritRecord;
-              const barcodeKey = (rec.barcodeNumber || rec.id || docSnap.id).trim().toUpperCase();
+              const recTime = rec.updatedAt ? new Date(rec.updatedAt).getTime() : 0;
+              const validRecTime = !isNaN(recTime) ? recTime : 0;
+
+              // If user explicitly cleared the database, purge any leftover pre-clear records
+              if (isDbCleared && validRecTime <= clearedAtMs) {
+                leftoverRefsToDelete.push(docSnap);
+                return;
+              }
+
+              const isSpot = isSpotRoundType(rec.roundType);
+              const barcodeKey = isSpot
+                ? `SPOT::${docSnap.id}`
+                : (rec.barcodeNumber || rec.id || docSnap.id).trim().toUpperCase();
               
               if (!barcodeKey) return;
 
@@ -201,7 +298,7 @@ export default function App() {
 
               if (!studentMap.has(barcodeKey)) {
                 studentMap.set(barcodeKey, { ...rec, id: docSnap.id });
-              } else {
+              } else if (!isSpot) {
                 const existing = studentMap.get(barcodeKey)!;
                 const existingIsCanonical = existing.id === getSafeDocId(existing);
                 
@@ -217,8 +314,36 @@ export default function App() {
               }
             });
 
+            if (leftoverRefsToDelete.length > 0) {
+              for (let i = 0; i < leftoverRefsToDelete.length; i += 400) {
+                const batch = writeBatch(db);
+                leftoverRefsToDelete.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+                batch.commit().catch((err) => console.warn('Leftover cleanup warning:', err));
+              }
+            }
+
+            if (isDbCleared && studentMap.size === 0) {
+              clearTokenLedger();
+              setMeritRecords([]);
+              try {
+                localStorage.removeItem('pcb_merit_records');
+              } catch {
+                // ignore
+              }
+              return;
+            }
+
+            if (isDbCleared && studentMap.size > 0) {
+              try {
+                localStorage.removeItem('pcb_db_cleared');
+                localStorage.removeItem('pcb_db_cleared_at');
+              } catch {
+                // ignore
+              }
+            }
+
             const loaded = Array.from(studentMap.values()).sort((a, b) => (a.rank || 999) - (b.rank || 999));
-            const synced = syncRecordsWithLedger(loaded);
+            const synced = syncRecordsWithLedger(loaded).map((r) => syncRecordMilestones(r));
             setMeritRecords(synced);
             try {
               localStorage.setItem('pcb_merit_records', JSON.stringify(synced));
@@ -263,6 +388,10 @@ export default function App() {
         (error) => {
           console.warn('Realtime Firestore sync notice:', error.message);
           try {
+            if (localStorage.getItem('pcb_db_cleared') === 'true') {
+              setMeritRecords([]);
+              return;
+            }
             const saved = localStorage.getItem('pcb_merit_records');
             if (saved) {
               const parsed = JSON.parse(saved);
@@ -313,40 +442,94 @@ export default function App() {
     }
   }, []);
 
-  // Admin: Add or import records from Excel with guaranteed deduplication
+  // Firestore sync for stream-wise last used roll numbers
+  useEffect(() => {
+    try {
+      const settingsRef = doc(db, 'roll_number_settings', 'stream_counters');
+      const unsubscribe = onSnapshot(
+        settingsRef,
+        (docSnap) => {
+          if (docSnap.exists()) {
+            const data = docSnap.data() as { streams?: Partial<StreamRollCountersMap> };
+            const normalized = normalizeRollCounters(data?.streams);
+            setRollCounters(normalized);
+            try {
+              localStorage.setItem(ROLL_COUNTERS_STORAGE_KEY, JSON.stringify(normalized));
+            } catch {
+              // ignore
+            }
+          }
+        },
+        (error) => {
+          console.warn('Roll number settings listener notice:', error.message);
+        }
+      );
+      return () => unsubscribe();
+    } catch (err) {
+      console.warn('Failed to attach roll number settings listener:', err);
+    }
+  }, []);
+
+  // Admin: Add or import records from Excel (deduplicated for Selection Rounds; keeps duplicates for Spot Reporting)
   const handleAddRecords = async (newRecords: MeritRecord[], replaceExisting = false) => {
     if (!newRecords || newRecords.length === 0) return;
 
     const studentMap = new Map<string, MeritRecord>();
-    const nameToBarcodeMap = new Map<string, string>();
+    const docsToDeleteSet = new Set<string>();
 
-    // If replaceExisting is true for this round:
-    const targetRounds = new Set(newRecords.map(r => r.roundType));
-    const baseList = replaceExisting 
-      ? meritRecords.filter(r => !targetRounds.has(r.roundType))
+    // If replaceExisting is true for this phase & round:
+    const targetPhaseRounds = new Set(newRecords.map((r) => `${getRecordPhase(r)}::${r.roundType}`));
+    const baseList = replaceExisting
+      ? meritRecords.filter((r) => {
+          const isTarget = targetPhaseRounds.has(`${getRecordPhase(r)}::${r.roundType}`);
+          if (isTarget) {
+            if (r.id) docsToDeleteSet.add(r.id);
+            const safeDocId = getSafeDocId(r);
+            if (safeDocId) docsToDeleteSet.add(safeDocId);
+          }
+          return !isTarget;
+        })
       : meritRecords;
 
     baseList.forEach((r) => {
-      const bKey = (r.barcodeNumber || r.id).trim().toUpperCase();
-      const nKey = (r.applicantName || r.name).trim().toUpperCase();
-      studentMap.set(bKey, r);
-      if (nKey) nameToBarcodeMap.set(nKey, bKey);
+      studentMap.set(getRecordMapKey(r), r);
     });
 
-    const docsToDelete: string[] = [];
-
-    newRecords.forEach((r) => {
-      const bKey = (r.barcodeNumber || r.id).trim().toUpperCase();
-
-      studentMap.set(bKey, r);
+    const syncedNewRecords = newRecords.map((r, idx) => {
+      let recordToAdd = r;
+      if (isSpotRoundType(r.roundType)) {
+        const candidateId = (r.id || '').trim();
+        const needsUniqueId =
+          !candidateId ||
+          candidateId === (r.barcodeNumber || '').trim() ||
+          studentMap.has(`SPOT::${candidateId}`);
+        if (needsUniqueId) {
+          recordToAdd = {
+            ...r,
+            id: `spot_${getRecordPhase(r)}_${(r.barcodeNumber || 'row').trim()}_${idx + 1}_${Date.now().toString(36)}`,
+          };
+        }
+      }
+      const key = getRecordMapKey(recordToAdd);
+      const synced = syncRecordMilestones(recordToAdd, studentMap.get(key));
+      studentMap.set(key, synced);
+      return synced;
     });
+
+    // Never delete a Firestore doc ID that is being re-written by syncedNewRecords
+    syncedNewRecords.forEach((rec) => {
+      docsToDeleteSet.delete(getSafeDocId(rec));
+      if (rec.id) docsToDeleteSet.delete(rec.id);
+    });
+    const docsToDelete = Array.from(docsToDeleteSet);
 
     const updated = syncRecordsWithLedger(
       Array.from(studentMap.values()).sort((a, b) => (a.rank || 999) - (b.rank || 999))
-    );
+    ).map((r) => syncRecordMilestones(r));
     setMeritRecords(updated);
     try {
       localStorage.removeItem('pcb_db_cleared');
+      localStorage.removeItem('pcb_db_cleared_at');
       localStorage.setItem('pcb_merit_records', JSON.stringify(updated));
     } catch (e) {
       console.warn('LocalStorage error:', e);
@@ -355,7 +538,7 @@ export default function App() {
     // Persist to Firestore: delete obsolete documents and write clean ones
     try {
       const deletePromises = docsToDelete.map((docId) => deleteDoc(doc(db, 'merit_records', docId)));
-      const writePromises = newRecords.map((rec) => {
+      const writePromises = syncedNewRecords.map((rec) => {
         const safeDocId = getSafeDocId(rec);
         const docRef = doc(db, 'merit_records', safeDocId);
         return setDoc(docRef, rec, { merge: true });
@@ -366,7 +549,7 @@ export default function App() {
     }
   };
 
-  // One-click cleaner to purge all duplicate student records from Firestore & local state
+  // One-click cleaner to purge duplicate student records from Selection Rounds while preserving Spot Reporting duplicates
   const handleCleanDuplicates = async () => {
     try {
       const snap = await getDocs(collection(db, 'merit_records'));
@@ -376,6 +559,11 @@ export default function App() {
       const toDeleteIds: string[] = [];
       
       docs.forEach((docItem: any) => {
+        if (isSpotRoundType(docItem.roundType)) {
+          bestRecords.set(`SPOT::${docItem.docId}`, docItem);
+          return;
+        }
+
         const nameKey = (docItem.applicantName || docItem.name || '').trim().toUpperCase();
         const barcodeKey = (docItem.barcodeNumber || docItem.id || docItem.docId).trim().toUpperCase();
         const primaryKey = nameKey || barcodeKey;
@@ -416,11 +604,21 @@ export default function App() {
 
   // Admin: Update single record status
   const handleUpdateRecord = async (updated: MeritRecord) => {
-    const updatedWithTime = { ...updated, updatedAt: new Date().toISOString() };
+    const isSameRecord = (r: MeritRecord, target: MeritRecord) =>
+      r.id === target.id ||
+      (!isSpotRoundType(r.roundType) &&
+        !isSpotRoundType(target.roundType) &&
+        Boolean(r.barcodeNumber) &&
+        Boolean(target.barcodeNumber) &&
+        r.barcodeNumber === target.barcodeNumber);
+
+    const existing = meritRecords.find((r) => isSameRecord(r, updated));
+    const updatedWithTime = syncRecordMilestones(
+      { ...updated, updatedAt: new Date().toISOString() },
+      existing
+    );
     setMeritRecords((prev) => {
-      const next = prev.map((r) => 
-        (r.id === updatedWithTime.id || (r.barcodeNumber && r.barcodeNumber === updatedWithTime.barcodeNumber)) ? updatedWithTime : r
-      );
+      const next = prev.map((r) => (isSameRecord(r, updatedWithTime) ? updatedWithTime : r));
       try {
         localStorage.setItem('pcb_merit_records', JSON.stringify(next));
       } catch {
@@ -442,11 +640,17 @@ export default function App() {
   const handleBatchUpdateRecords = async (updatedList: MeritRecord[]) => {
     if (!updatedList || updatedList.length === 0) return;
     const nowIso = new Date().toISOString();
-    const withTimeList = updatedList.map((r) => ({ ...r, updatedAt: nowIso }));
+    const existingByKey = new Map(meritRecords.map((r) => [getRecordMapKey(r), r]));
+    const withTimeList = updatedList.map((r) =>
+      syncRecordMilestones(
+        { ...r, updatedAt: nowIso },
+        existingByKey.get(getRecordMapKey(r))
+      )
+    );
 
     setMeritRecords((prev) => {
-      const map = new Map(prev.map((r) => [r.barcodeNumber || r.id, r]));
-      withTimeList.forEach((u) => map.set(u.barcodeNumber || u.id, u));
+      const map = new Map(prev.map((r) => [getRecordMapKey(r), r]));
+      withTimeList.forEach((u) => map.set(getRecordMapKey(u), u));
       const next = Array.from(map.values());
       try {
         localStorage.setItem('pcb_merit_records', JSON.stringify(next));
@@ -468,11 +672,41 @@ export default function App() {
     }
   };
 
+  // Admin / OIC: Persist stream-wise last used roll number counters
+  const handleSaveRollCounters = async (nextCounters: StreamRollCountersMap) => {
+    const normalized = normalizeRollCounters(nextCounters);
+    setRollCounters(normalized);
+    try {
+      localStorage.setItem(ROLL_COUNTERS_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // ignore
+    }
+
+    try {
+      const settingsRef = doc(db, 'roll_number_settings', 'stream_counters');
+      await setDoc(settingsRef, {
+        id: 'stream_counters',
+        streams: normalized,
+        updatedAt: new Date().toISOString(),
+        updatedBy: (adminSession?.name || currentUser?.displayName || 'Admission Admin').slice(0, 128),
+      });
+    } catch (error) {
+      console.warn('Firestore roll counters save warning:', error);
+      throw error;
+    }
+  };
+
   // Admin: Delete record
   const handleDeleteRecord = async (id: string) => {
-    const target = meritRecords.find((r) => r.id === id || r.barcodeNumber === id);
+    const target =
+      meritRecords.find((r) => r.id === id) ||
+      meritRecords.find((r) => !isSpotRoundType(r.roundType) && r.barcodeNumber === id);
     setMeritRecords((prev) => {
-      const next = prev.filter((r) => r.id !== id && r.barcodeNumber !== id);
+      const next = prev.filter((r) =>
+        target && isSpotRoundType(target.roundType)
+          ? r.id !== target.id
+          : r.id !== id && r.barcodeNumber !== id
+      );
       try {
         localStorage.setItem('pcb_merit_records', JSON.stringify(next));
       } catch {
@@ -483,9 +717,13 @@ export default function App() {
 
     if (target) {
       try {
+        const idsToDelete = new Set<string>();
+        if (target.id) idsToDelete.add(target.id);
         const safeDocId = getSafeDocId(target);
-        const docRef = doc(db, 'merit_records', safeDocId);
-        await deleteDoc(docRef);
+        if (safeDocId) idsToDelete.add(safeDocId);
+        await Promise.all(
+          Array.from(idsToDelete).map((docId) => deleteDoc(doc(db, 'merit_records', docId)))
+        );
       } catch (error) {
         console.warn('Firestore delete warning:', error);
       }
@@ -497,6 +735,7 @@ export default function App() {
     setMeritRecords(INITIAL_MERIT_RECORDS);
     try {
       localStorage.removeItem('pcb_db_cleared');
+      localStorage.removeItem('pcb_db_cleared_at');
       localStorage.setItem('pcb_merit_records', JSON.stringify(INITIAL_MERIT_RECORDS));
       for (const rec of INITIAL_MERIT_RECORDS) {
         const docRef = doc(db, 'merit_records', rec.barcodeNumber);
@@ -507,21 +746,90 @@ export default function App() {
     }
   };
 
-  // Clear all student database
-  const handleClearDatabase = async () => {
-    if (!window.confirm('Are you sure you want to clear ALL student records from the database? This action cannot be undone.')) {
-      return;
+  const deleteFirestoreCollection = async (collectionName: string): Promise<number> => {
+    let totalDeleted = 0;
+    for (let attempt = 0; attempt < 25; attempt++) {
+      let snap;
+      try {
+        snap = await getDocsFromServer(collection(db, collectionName));
+      } catch {
+        snap = await getDocs(collection(db, collectionName));
+      }
+      if (snap.empty) break;
+
+      const docs = snap.docs;
+      for (let i = 0; i < docs.length; i += 400) {
+        const chunk = docs.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+        totalDeleted += chunk.length;
+      }
     }
-    setMeritRecords([]);
+    return totalDeleted;
+  };
+
+  // Clear all student database (confirmation handled in UI modal to avoid iframe-blocked window.confirm)
+  const handleClearDatabase = async (options?: { includeNotices?: boolean }) => {
+    const recordsSnapshot = [...meritRecords];
+    const previousCount = recordsSnapshot.length;
+    isClearingDbRef.current = true;
+    const clearedAtIso = new Date().toISOString();
     try {
-      localStorage.removeItem('pcb_merit_records');
       localStorage.setItem('pcb_db_cleared', 'true');
-      const snap = await getDocs(collection(db, 'merit_records'));
-      const deletePromises = snap.docs.map((d) => deleteDoc(doc(db, 'merit_records', d.id)));
-      await Promise.all(deletePromises);
-    } catch (error) {
-      console.warn('Clear database warning:', error);
+      localStorage.setItem('pcb_db_cleared_at', clearedAtIso);
+      localStorage.removeItem('pcb_merit_records');
+    } catch (e) {
+      console.warn('LocalStorage clear warning:', e);
     }
+    clearTokenLedger();
+    setMeritRecords([]);
+
+    let firestoreDeleted = 0;
+    try {
+      firestoreDeleted = await deleteFirestoreCollection('merit_records');
+
+      // Ensure every in-memory record ref (id and canonical barcode id) is also explicitly deleted
+      if (recordsSnapshot.length > 0) {
+        const explicitIds = new Set<string>();
+        recordsSnapshot.forEach((rec) => {
+          if (rec.id) explicitIds.add(rec.id);
+          const safeId = getSafeDocId(rec);
+          if (safeId) explicitIds.add(safeId);
+        });
+        const idList = Array.from(explicitIds);
+        for (let i = 0; i < idList.length; i += 400) {
+          const batch = writeBatch(db);
+          idList.slice(i, i + 400).forEach((docId) => batch.delete(doc(db, 'merit_records', docId)));
+          await batch.commit();
+        }
+      }
+
+      // Best-effort clear of student_applications if admin is Firebase-authenticated
+      if (currentUser) {
+        try {
+          await deleteFirestoreCollection('student_applications');
+        } catch {
+          // Non-blocking if user logged in via local Super Admin credentials
+        }
+      }
+
+      if (options?.includeNotices) {
+        setAdmissionNotices([]);
+        try {
+          localStorage.removeItem('pcb_admission_notices');
+        } catch {
+          // ignore
+        }
+        await clearAllNoticeFiles();
+        await deleteFirestoreCollection('admission_notices');
+      }
+    } finally {
+      clearTokenLedger();
+      setMeritRecords([]);
+      isClearingDbRef.current = false;
+    }
+    return { deletedCount: Math.max(previousCount, firestoreDeleted) };
   };
 
   // Save student uploaded documents to Firestore
@@ -650,9 +958,11 @@ export default function App() {
         isAdmin={isAdmin}
         adminSession={adminSession}
         canAccessOicReporting={canAccessOicReporting}
+        canAccessOicSpotReporting={canAccessOicSpotReporting}
         canAccessVerification={canAccessVerification}
         canAccessOicRollNo={canAccessOicRollNo}
         reportingCount={reportingApplicantsCount}
+        spotReportingCount={spotReportingCount}
         verifiedCount={verifiedApplicantsCount}
         activeTab={activeTab}
         setActiveTab={(tab) => setActiveTab(tab)}
@@ -679,19 +989,7 @@ export default function App() {
               onOpenAdmin={() => setActiveTab('admin')}
             />
 
-            {/* SAMS Merit Excel Sheet Ingestion Component - Visible Only to Admin */}
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-16 space-y-10">
-              {isAdmin && (
-                <ExcelUploadSection
-                  records={meritRecords}
-                  onAddRecords={handleAddRecords}
-                  isAdmin={isAdmin}
-                  adminSession={adminSession}
-                  onOpenLoginModal={() => setActiveTab('admin')}
-                  onOpenOicReporting={() => setActiveTab('oic')}
-                />
-              )}
-
               <AdmissionMetrics records={meritRecords} />
             </div>
           </div>
@@ -730,7 +1028,8 @@ export default function App() {
             <SpotWaitingRoundsView
               records={meritRecords}
               vacancies={vacancies}
-              onSelectCandidate={(c) => handleOpenTrackerWithQuery(c.barcodeNumber)}
+              canEdit={canAccessOicSpotReporting}
+              onUpdateRecord={handleUpdateRecord}
               onOpenAdmin={() => setActiveTab('admin')}
             />
           </div>
@@ -766,6 +1065,7 @@ export default function App() {
               <AdminLoginCard
                 onLoginSuccess={handleAdminLoginSuccess}
                 onBackHome={() => setActiveTab('home')}
+                defaultRole="Verifying Officer"
               />
             </div>
           )
@@ -778,6 +1078,8 @@ export default function App() {
               records={meritRecords}
               onUpdateRecord={handleUpdateRecord}
               onBatchUpdateRecords={handleBatchUpdateRecords}
+              rollCounters={rollCounters}
+              onSaveRollCounters={handleSaveRollCounters}
               adminSession={adminSession}
               isAdmin={isAdmin}
               onClose={() => setActiveTab('home')}
@@ -801,15 +1103,17 @@ export default function App() {
               <AdminLoginCard
                 onLoginSuccess={handleAdminLoginSuccess}
                 onBackHome={() => setActiveTab('home')}
+                defaultRole="OIC roll no"
               />
             </div>
           )
         )}
 
-        {/* OIC Physical Reporting & Document Verification Console (Page View) */}
+        {/* OIC Physical Reporting & Document Verification Console (Selection Rounds) */}
         {activeTab === 'oic' && (
           canAccessOicReporting ? (
             <OicReportingConsole
+              consoleMode="selection"
               onClose={() => setActiveTab('home')}
               records={meritRecords}
               onUpdateRecord={handleUpdateRecord}
@@ -822,6 +1126,41 @@ export default function App() {
               <AdminLoginCard
                 onLoginSuccess={handleAdminLoginSuccess}
                 onBackHome={() => setActiveTab('home')}
+                defaultRole="OIC reporting"
+              />
+            </div>
+          )
+        )}
+
+        {/* OIC Spot Reporting Console */}
+        {activeTab === 'oic_spot' && (
+          canAccessOicSpotReporting ? (
+            <OicReportingConsole
+              consoleMode="spot"
+              onClose={() => setActiveTab('home')}
+              records={meritRecords}
+              onUpdateRecord={handleUpdateRecord}
+              onAddRecords={handleAddRecords}
+              adminSession={adminSession}
+              onOpenAdminPortal={() => setActiveTab('admin')}
+            />
+          ) : (
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fadeIn">
+              <div className="max-w-md mx-auto bg-gradient-to-b from-snow-50 to-snow-200 border border-cobalt-200 rounded-2xl p-6 text-center shadow-lg space-y-4 mb-6">
+                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cobalt-700 to-cobalt-600 flex items-center justify-center text-acid-400 mx-auto shadow-sm">
+                  <ShieldAlert className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-cobalt-950 font-outfit">OIC Spot Reporting Console Restricted</h3>
+                  <p className="text-xs text-cobalt-800 mt-2 leading-relaxed">
+                    Only authorized OIC Spot Reporting officers and Central Administrators have permission to view or manage Spot Reporting verification. Please sign in below with your OIC Spot Reporting credentials.
+                  </p>
+                </div>
+              </div>
+              <AdminLoginCard
+                onLoginSuccess={handleAdminLoginSuccess}
+                onBackHome={() => setActiveTab('home')}
+                defaultRole="OIC spot reporting"
               />
             </div>
           )
@@ -852,6 +1191,14 @@ export default function App() {
                           Go to OIC Reporting Console
                         </button>
                       )}
+                      {canAccessOicSpotReporting && (
+                        <button
+                          onClick={() => setActiveTab('oic_spot')}
+                          className="px-4 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-xl text-xs transition-all cursor-pointer shadow-sm"
+                        >
+                          Go to OIC Spot Reporting Console
+                        </button>
+                      )}
                       <button
                         onClick={() => setActiveTab('home')}
                         className="px-4 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-white font-semibold rounded-xl text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
@@ -865,6 +1212,7 @@ export default function App() {
                   <AdminLoginCard
                     onLoginSuccess={handleAdminLoginSuccess}
                     onBackHome={() => setActiveTab('home')}
+                    defaultRole="Super Admin"
                   />
                 )}
               </div>
@@ -877,6 +1225,9 @@ export default function App() {
                 onAdminLogout={handleAdminLogout}
                 onOpenLoginModal={() => setActiveTab('admin')}
                 onOpenOicReporting={() => setActiveTab('oic')}
+                onOpenOicSpotReporting={() => setActiveTab('oic_spot')}
+                onOpenSelectionRounds={() => setActiveTab('selection')}
+                onOpenSpotRounds={() => setActiveTab('spot')}
                 records={meritRecords}
                 onAddRecords={handleAddRecords}
                 onUpdateRecord={handleUpdateRecord}

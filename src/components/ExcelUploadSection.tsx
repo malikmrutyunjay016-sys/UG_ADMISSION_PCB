@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
-import { MeritRecord, RoundType, StreamType, CandidateStatus } from '../types/admission';
+import { MeritRecord, PhaseType, RoundType, StreamType, CandidateStatus } from '../types/admission';
 import { parseExcelFile } from '../utils/excelParser';
+import {
+  ADMISSION_PHASES,
+  SELECTION_ROUNDS,
+  SPOT_ROUNDS,
+  formatPhaseLabel,
+  formatRoundLabel,
+  isSelectionRoundType,
+} from '../utils/phaseRoundUtils';
 import { AdminSession } from './AdminLoginModal';
 import {
   Upload,
@@ -21,6 +29,8 @@ interface ExcelUploadSectionProps {
   adminSession?: AdminSession | null;
   onOpenLoginModal: () => void;
   onOpenOicReporting?: () => void;
+  onOpenSelectionRounds?: () => void;
+  onOpenSpotRounds?: () => void;
 }
 
 export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
@@ -29,7 +39,11 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
   adminSession,
   onOpenLoginModal,
   onOpenOicReporting,
+  onOpenSelectionRounds,
+  onOpenSpotRounds,
 }) => {
+  const [targetPhase, setTargetPhase] = useState<PhaseType | ''>('');
+  const [targetSection, setTargetSection] = useState<'selection' | 'spot'>('selection');
   const [targetRound, setTargetRound] = useState<RoundType>('selection_round_1');
   const [file, setFile] = useState<File | null>(null);
   const [isParsing, setIsParsing] = useState(false);
@@ -37,7 +51,11 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
   const [parsedPreview, setParsedPreview] = useState<{ candidates: MeritRecord[]; rawCount: number } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [reflectedOicInfo, setReflectedOicInfo] = useState<{ count: number; roundName: string } | null>(null);
+  const [reflectedOicInfo, setReflectedOicInfo] = useState<{
+    count: number;
+    roundName: string;
+    section: 'selection' | 'spot';
+  } | null>(null);
 
   // Manual Add Form State
   const [showManualForm, setShowManualForm] = useState(false);
@@ -52,9 +70,31 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
   const [manualCategory] = useState('GEN');
   const [manualStatus] = useState<CandidateStatus>('Selected');
 
+  const handleSelectSection = (section: 'selection' | 'spot') => {
+    setTargetSection(section);
+    setParseError(null);
+    setParsedPreview(null);
+    setFile(null);
+    if (section === 'selection') {
+      if (!isSelectionRoundType(targetRound)) {
+        setTargetRound('selection_round_1');
+      }
+    } else {
+      if (isSelectionRoundType(targetRound)) {
+        setTargetRound('spot_round_1');
+      }
+    }
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
     if (!selectedFile) return;
+
+    if (!targetPhase) {
+      setParseError('Please select an Admission Phase (Phase I, Phase II, or Phase III) first before uploading an Excel sheet.');
+      e.target.value = '';
+      return;
+    }
 
     setFile(selectedFile);
     setIsParsing(true);
@@ -63,52 +103,64 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
     setReflectedOicInfo(null);
 
     try {
-      const result = await parseExcelFile(selectedFile, targetRound);
+      const result = await parseExcelFile(selectedFile, targetRound, targetPhase);
       setParsedPreview(result);
     } catch (err) {
       setParseError(err instanceof Error ? err.message : 'Error reading spreadsheet');
     } finally {
       setIsParsing(false);
+      e.target.value = '';
     }
   };
 
   const handleConfirmImport = async () => {
     if (!parsedPreview || parsedPreview.candidates.length === 0) return;
+    if (!targetPhase) {
+      setParseError('Please select an Admission Phase (Phase I, Phase II, or Phase III) before publishing.');
+      return;
+    }
 
     setIsSaving(true);
     setParseError(null);
     try {
-      const isSelection = targetRound === 'selection_round_1' || targetRound === 'selection_round_2';
-      const updatedCandidates = parsedPreview.candidates.map((c) => ({
+      const isSelection = isSelectionRoundType(targetRound);
+      const defaultStatus: CandidateStatus = isSelection
+        ? 'Selected'
+        : targetRound === 'waiting_list'
+        ? 'Waiting'
+        : 'Spot Eligible';
+      const updatedCandidates = parsedPreview.candidates.map((c, idx) => ({
         ...c,
+        phase: targetPhase,
         roundType: targetRound,
-        status: c.status || (isSelection ? 'Selected' : 'Spot Eligible'),
+        status: c.status || defaultStatus,
+        ...(isSelection
+          ? {}
+          : {
+              waitingRank: c.waitingRank || String(c.rank || idx + 1),
+              spotDestination: 'oic_spot_console' as const,
+            }),
         updatedAt: new Date().toISOString(),
       }));
 
       await onAddRecords(updatedCandidates);
 
       const count = updatedCandidates.length;
-      const roundLabel =
-        targetRound === 'selection_round_1'
-          ? 'Selection Round 1'
-          : targetRound === 'selection_round_2'
-            ? 'Selection Round 2'
-            : targetRound === 'spot_round_1'
-              ? 'Spot Admission'
-              : 'Waiting List';
+      const phaseLabel = formatPhaseLabel(targetPhase);
+      const roundLabel = formatRoundLabel(targetRound);
+      const destinationLabel = isSelection ? 'Selection Rounds & Status' : 'Spot & Waiting Lists';
 
-      setReflectedOicInfo({ count, roundName: roundLabel });
+      setReflectedOicInfo({
+        count,
+        roundName: `${phaseLabel} · ${roundLabel}`,
+        section: isSelection ? 'selection' : 'spot',
+      });
       setSuccessMessage(
-        `Successfully imported ${count} students from "${file?.name || 'Excel'}" for ${roundLabel}. All candidate records are now reflected in the OIC Reporting Console.`
+        `Successfully imported ${count} students from "${file?.name || 'Excel'}" to ${phaseLabel} · ${roundLabel}. Sent to ${destinationLabel} and reflected in OIC Reporting Console.`
       );
 
       setParsedPreview(null);
       setFile(null);
-
-      if (onOpenOicReporting) {
-        onOpenOicReporting();
-      }
     } catch (err) {
       setParseError(err instanceof Error ? err.message : 'Failed to import records');
     } finally {
@@ -118,24 +170,45 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!manualBarcode.trim() || !manualName.trim()) {
-      alert('Please provide Barcode Number and Candidate Name');
+    if (!targetPhase) {
+      setParseError('Please select an Admission Phase (Phase I, Phase II, or Phase III) before adding a candidate.');
       return;
     }
+    if (!manualBarcode.trim() || !manualName.trim()) {
+      setParseError('Please provide Barcode Number and Candidate Name.');
+      return;
+    }
+
+    const isSelection = isSelectionRoundType(targetRound);
+    const derivedStatus: CandidateStatus = isSelection
+      ? manualStatus
+      : targetRound === 'waiting_list'
+      ? 'Waiting'
+      : 'Spot Eligible';
 
     const newCandidate: MeritRecord = {
       id: `man_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       barcodeNumber: manualBarcode.trim().toUpperCase(),
+      applicantName: manualName.trim(),
       name: manualName.trim(),
       category: manualCategory,
       stream: manualStream,
       subject: manualSubject,
+      majorSubject: manualSubject,
+      phase: targetPhase,
       roundType: targetRound,
       percentage: parseFloat(manualPercentage) || 0,
       mobile: manualMobile.trim() || '9876543210',
+      mobileNumber: manualMobile.trim() || '9876543210',
       email: manualEmail.trim() || `${manualBarcode.toLowerCase()}@example.com`,
       rank: parseInt(manualRank, 10) || 1,
-      status: manualStatus,
+      ...(isSelection
+        ? {}
+        : {
+            waitingRank: manualRank.trim() || '1',
+            spotDestination: 'oic_spot_console' as const,
+          }),
+      status: derivedStatus,
       reportingDate: '2026-11-06',
       reportingTime: '10:00 AM - 01:00 PM',
       notes: 'Manually added candidate.',
@@ -143,17 +216,20 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
     };
 
     setIsSaving(true);
+    setParseError(null);
     try {
       await onAddRecords([newCandidate]);
       setShowManualForm(false);
-      setSuccessMessage(`Candidate ${manualName} successfully added!`);
+      setSuccessMessage(
+        `Candidate ${manualName} added to ${formatPhaseLabel(targetPhase)} · ${formatRoundLabel(targetRound)}!`
+      );
       setManualBarcode('');
       setManualName('');
       setManualMobile('');
       setManualEmail('');
       setTimeout(() => setSuccessMessage(null), 3500);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to add candidate');
+      setParseError(err instanceof Error ? err.message : 'Failed to add candidate');
     } finally {
       setIsSaving(false);
     }
@@ -224,33 +300,96 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
         </div>
       </div>
 
-      {/* Target Round Picker */}
-      <div className="bg-snow-200 border border-cobalt-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <Layers className="w-4 h-4 text-cobalt-600 shrink-0" />
-          <span className="text-xs font-bold text-cobalt-950">Target Selection Round:</span>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          {[
-            { id: 'selection_round_1', label: 'Selection Round 1 (Phase-I)' },
-            { id: 'selection_round_2', label: 'Selection Round 2 (Phase-II)' },
-            { id: 'spot_round_1', label: 'Spot Round' },
-            { id: 'waiting_list', label: 'Waiting List' },
-          ].map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              onClick={() => setTargetRound(r.id as RoundType)}
-              className={`px-3 py-1.5 text-xs rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                targetRound === r.id
-                  ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
-                  : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+      {/* Step 1: Compulsory Phase Picker & Step 2: Target Section & Round Picker */}
+      <div className="space-y-3">
+        <div
+          className={`border rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            !targetPhase ? 'bg-amber-50/90 border-amber-300' : 'bg-snow-200 border-cobalt-200'
+          }`}
+        >
+          <div className="flex items-center gap-2 flex-wrap">
+            <Layers className="w-4 h-4 text-cobalt-600 shrink-0" />
+            <span className="text-xs font-bold text-cobalt-950">
+              1. Admission Phase <span className="text-rose-600">*</span>
+            </span>
+            <span
+              className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                targetPhase
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                  : 'bg-amber-100 text-amber-900 border-amber-300'
               }`}
             >
-              {r.label}
-            </button>
-          ))}
+              {targetPhase ? formatPhaseLabel(targetPhase) : 'Required'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {ADMISSION_PHASES.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  setTargetPhase(p.id);
+                  setParseError(null);
+                }}
+                className={`px-3.5 py-1.5 text-xs rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  targetPhase === p.id
+                    ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                    : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="bg-snow-200 border border-cobalt-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Layers className="w-4 h-4 text-cobalt-600 shrink-0" />
+            <span className="text-xs font-bold text-cobalt-950">2. Target Section &amp; Round:</span>
+            <div className="flex items-center gap-1.5 bg-snow-50 p-1 rounded-lg border border-cobalt-200">
+              <button
+                type="button"
+                onClick={() => handleSelectSection('selection')}
+                className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap cursor-pointer ${
+                  targetSection === 'selection'
+                    ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-xs'
+                    : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 text-snow-50 font-semibold'
+                }`}
+              >
+                Selection Round
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectSection('spot')}
+                className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap cursor-pointer ${
+                  targetSection === 'spot'
+                    ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-xs'
+                    : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 text-snow-50 font-semibold'
+                }`}
+              >
+                Spot Reporting
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {(targetSection === 'selection' ? SELECTION_ROUNDS : SPOT_ROUNDS).map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => setTargetRound(r.id)}
+                className={`px-3 py-1.5 text-xs rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  targetRound === r.id
+                    ? 'bg-cobalt-900 text-acid-300 font-bold shadow-sm'
+                    : 'bg-snow-50 hover:bg-cobalt-100 text-cobalt-950 border border-cobalt-200 font-semibold'
+                }`}
+              >
+                {r.shortLabel}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -304,15 +443,37 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
             <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
             <span className="font-semibold">{successMessage}</span>
           </div>
-          {reflectedOicInfo && onOpenOicReporting && (
-            <button
-              type="button"
-              onClick={onOpenOicReporting}
-              className="px-3.5 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold text-xs rounded-lg transition-colors cursor-pointer shrink-0 whitespace-nowrap flex items-center gap-1.5 shadow-sm"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-cobalt-950" />
-              <span>Open OIC Reporting Console</span>
-            </button>
+          {reflectedOicInfo && (
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              {reflectedOicInfo.section === 'selection' && onOpenSelectionRounds && (
+                <button
+                  type="button"
+                  onClick={onOpenSelectionRounds}
+                  className="px-3.5 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-bold text-xs rounded-lg transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  View in Selection Rounds &amp; Status
+                </button>
+              )}
+              {reflectedOicInfo.section === 'spot' && onOpenSpotRounds && (
+                <button
+                  type="button"
+                  onClick={onOpenSpotRounds}
+                  className="px-3.5 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-bold text-xs rounded-lg transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  View in Spot &amp; Waiting Lists
+                </button>
+              )}
+              {onOpenOicReporting && (
+                <button
+                  type="button"
+                  onClick={onOpenOicReporting}
+                  className="px-3.5 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold text-xs rounded-lg transition-colors cursor-pointer shrink-0 whitespace-nowrap flex items-center gap-1.5 shadow-sm"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-cobalt-950" />
+                  <span>OIC Reporting Console</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -324,28 +485,33 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
             <div className="space-y-1">
               <div className="text-xs text-cobalt-950 font-bold flex items-center gap-2 flex-wrap">
                 <span>Extracted {parsedPreview.candidates.length} candidate rows from {file?.name}</span>
-                {(targetRound === 'selection_round_1' || targetRound === 'selection_round_2') && (
-                  <span className="text-[10px] font-mono font-bold text-cobalt-950 bg-acid-300 border border-acid-500 px-2 py-0.5 rounded-md">
-                    Reflects to OIC Reporting Console
+                {targetPhase && (
+                  <span className="text-[10px] font-mono font-bold text-cobalt-950 bg-snow-50 border border-cobalt-300 px-2 py-0.5 rounded-md">
+                    {formatPhaseLabel(targetPhase)} · {formatRoundLabel(targetRound)}
                   </span>
                 )}
+                <span className="text-[10px] font-mono font-bold text-cobalt-950 bg-acid-300 border border-acid-500 px-2 py-0.5 rounded-md">
+                  → {isSelectionRoundType(targetRound) ? 'Selection Rounds & Status' : 'Spot & Waiting Lists'}
+                </span>
               </div>
               <p className="text-[11px] text-cobalt-800">
                 Target Allocation:{' '}
-                <strong className="text-cobalt-950 capitalize">{targetRound.replace(/_/g, ' ')}</strong>
+                <strong className="text-cobalt-950">
+                  {targetPhase ? formatPhaseLabel(targetPhase) : 'Phase Required'} · {formatRoundLabel(targetRound)}
+                </strong>
               </p>
             </div>
 
             <button
               onClick={handleConfirmImport}
-              disabled={isSaving}
+              disabled={isSaving || !targetPhase}
               className="px-5 py-2.5 text-xs font-bold text-cobalt-950 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 active:from-acid-500 active:to-acid-600 rounded-xl transition-all flex items-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
             >
               {isSaving ? <RefreshCw className="w-4 h-4 animate-spin text-cobalt-950" /> : <CheckCircle2 className="w-4 h-4 text-cobalt-950" />}
               <span>
-                {targetRound === 'selection_round_1' || targetRound === 'selection_round_2'
-                  ? 'Confirm & Reflect to OIC Reporting Console'
-                  : 'Confirm & Publish to Portal'}
+                {isSelectionRoundType(targetRound)
+                  ? 'Confirm & Send to Selection Rounds & Status'
+                  : 'Confirm & Send to Spot & Waiting Lists'}
               </span>
             </button>
           </div>
@@ -356,10 +522,16 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
                 <tr>
                   <th className="py-2.5 px-3">1. Barcode No</th>
                   <th className="py-2.5 px-3">2. Applicant Name</th>
-                  <th className="py-2.5 px-3">3. Admission Date</th>
+                  <th className="py-2.5 px-3">
+                    {targetSection === 'spot' ? 'Waiting Rank' : '3. Admission Date'}
+                  </th>
                   <th className="py-2.5 px-3">4. Mark(%)</th>
-                  <th className="py-2.5 px-3">5. Social Cat</th>
-                  <th className="py-2.5 px-3">6. Selection Cat</th>
+                  <th className="py-2.5 px-3">
+                    {targetSection === 'spot' ? 'Social Cat' : '5. Social Cat'}
+                  </th>
+                  {targetSection !== 'spot' && (
+                    <th className="py-2.5 px-3">6. Selection Cat</th>
+                  )}
                   <th className="py-2.5 px-3">7. Mobile Number</th>
                   <th className="py-2.5 px-3">8. Board Name</th>
                   <th className="py-2.5 px-3">9. Stream</th>
@@ -372,18 +544,30 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
                   <tr key={i} className="hover:bg-cobalt-50">
                     <td className="py-2 px-3 text-cobalt-950 font-bold">{c.barcodeNumber}</td>
                     <td className="py-2 px-3 font-semibold text-cobalt-950 font-sans">{c.applicantName || c.name}</td>
-                    <td className="py-2 px-3 text-cobalt-800">{c.admissionDate || c.reportingDate || 'N/A'}</td>
+                    <td className="py-2 px-3 text-cobalt-800">
+                      {targetSection === 'spot'
+                        ? c.waitingRank
+                          ? /^\d+$/.test(String(c.waitingRank).trim())
+                            ? `#${String(c.waitingRank).trim()}`
+                            : c.waitingRank
+                          : c.rank
+                          ? `#${c.rank}`
+                          : '-'
+                        : c.admissionDate || c.reportingDate || 'N/A'}
+                    </td>
                     <td className="py-2 px-3 font-bold text-cobalt-950 tabular-nums">{c.percentage}%</td>
                     <td className="py-2 px-3">
                       <span className="px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-900 text-[10px]">
                         {c.socialCategory || c.category || 'GEN'}
                       </span>
                     </td>
-                    <td className="py-2 px-3">
-                      <span className="px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-900 text-[10px]">
-                        {c.selectionCategory || 'UR'}
-                      </span>
-                    </td>
+                    {targetSection !== 'spot' && (
+                      <td className="py-2 px-3">
+                        <span className="px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-900 text-[10px]">
+                          {c.selectionCategory || 'UR'}
+                        </span>
+                      </td>
+                    )}
                     <td className="py-2 px-3 text-cobalt-900">{c.mobileNumber || c.mobile}</td>
                     <td className="py-2 px-3 font-sans text-cobalt-800">{c.boardName || 'CHSE, Odisha'}</td>
                     <td className="py-2 px-3 font-sans text-cobalt-900 font-medium">{c.stream}</td>

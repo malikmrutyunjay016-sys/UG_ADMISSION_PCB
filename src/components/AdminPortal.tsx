@@ -1,6 +1,16 @@
 import React, { useState } from 'react';
-import { MeritRecord, RoundType, StreamType, CandidateStatus } from '../types/admission';
+import { createPortal } from 'react-dom';
+import { MeritRecord, PhaseType, RoundType, StreamType, CandidateStatus } from '../types/admission';
 import { parseExcelFile, downloadSampleTemplate, exportCandidatesToExcel } from '../utils/excelParser';
+import {
+  ADMISSION_PHASES,
+  SELECTION_ROUNDS,
+  formatPhaseLabel,
+  formatRoundLabel,
+  getRecordPhase,
+  isSelectionRoundType,
+  isSpotRoundType,
+} from '../utils/phaseRoundUtils';
 import { User } from '../firebase';
 import {
   X,
@@ -52,13 +62,16 @@ interface AdminPortalProps {
   onAdminLogout?: () => void;
   onOpenLoginModal?: () => void;
   onOpenOicReporting?: () => void;
+  onOpenOicSpotReporting?: () => void;
+  onOpenSelectionRounds?: () => void;
+  onOpenSpotRounds?: () => void;
   records: MeritRecord[];
   onAddRecords: (newRecords: MeritRecord[], replaceExisting?: boolean) => Promise<void>;
   onUpdateRecord: (updated: MeritRecord) => Promise<void>;
   onDeleteRecord: (id: string) => Promise<void>;
   onResetSeedData: () => Promise<void>;
   onCleanDuplicates?: () => Promise<{ cleanedCount: number; totalRemaining: number }>;
-  onClearDatabase?: () => Promise<void>;
+  onClearDatabase?: (options?: { includeNotices?: boolean }) => Promise<{ deletedCount: number } | void>;
   notices?: AdmissionNotice[];
   onAddNotice?: (
     notice: Omit<AdmissionNotice, 'id' | 'createdAt' | 'updatedAt'>,
@@ -77,6 +90,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onAdminLogout,
   onOpenLoginModal,
   onOpenOicReporting,
+  onOpenOicSpotReporting,
+  onOpenSelectionRounds,
+  onOpenSpotRounds: _onOpenSpotRounds,
   records,
   onAddRecords,
   onUpdateRecord,
@@ -91,16 +107,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 }) => {
   const [activeAdminTab, setActiveAdminTab] = useState<'merit' | 'officers' | 'notices'>('merit');
 
-  const [targetRound, setTargetRound] = useState<RoundType>('selection_round_1');
+  const [targetPhase, setTargetPhase] = useState<PhaseType | ''>('');
+  const [targetSection, setTargetSection] = useState<'selection' | 'spot' | ''>('');
+  const [targetRound, setTargetRound] = useState<RoundType | ''>('');
   const [syncMode, setSyncMode] = useState<'replace' | 'merge'>('replace');
   const [isCleaningDuplicates, setIsCleaningDuplicates] = useState(false);
+  const [isClearingDatabase, setIsClearingDatabase] = useState(false);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const [clearNoticesAlso, setClearNoticesAlso] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [isParsing, setIsParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const [parsedPreview, setParsedPreview] = useState<{ candidates: MeritRecord[]; rawCount: number } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [reflectedOicInfo, setReflectedOicInfo] = useState<{ count: number; roundName: string } | null>(null);
+  const [reflectedOicInfo, setReflectedOicInfo] = useState<{
+    count: number;
+    roundName: string;
+    section: 'selection' | 'spot';
+  } | null>(null);
 
   const [showManualForm, setShowManualForm] = useState(false);
   const [manualBarcode, setManualBarcode] = useState('');
@@ -143,9 +168,67 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   if (isOpen === false) return null;
 
+  const isSelectionConfigured = Boolean(
+    targetPhase &&
+      targetSection &&
+      targetRound &&
+      (targetSection === 'spot' || isSelectionRoundType(targetRound))
+  );
+
+  const getMissingConfigError = (actionLabel: string): string | null => {
+    if (!targetPhase) {
+      return `Please select an Admission Phase (Phase I, Phase II, or Phase III) first before ${actionLabel}.`;
+    }
+    if (!targetSection) {
+      return `Please select a Target Section (Selection Round or Spot Reporting) before ${actionLabel}.`;
+    }
+    if (targetSection === 'selection' && (!targetRound || !isSelectionRoundType(targetRound))) {
+      return `Please select a Selection Round (Round I, Round II, or Round III) before ${actionLabel}.`;
+    }
+    if (!targetRound) {
+      return `Please select a Target Section & Round before ${actionLabel}.`;
+    }
+    return null;
+  };
+
+  const handleSelectSection = (section: 'selection' | 'spot') => {
+    setTargetSection(section);
+    setParseError(null);
+    setParsedPreview(null);
+    setFile(null);
+    if (section === 'selection') {
+      if (!isSelectionRoundType(targetRound)) {
+        setTargetRound('');
+      }
+      setManualStatus('Selected');
+    } else {
+      setTargetRound('spot_round_1');
+      setManualStatus('Spot Eligible');
+    }
+  };
+
+  const handleSelectTargetRound = (round: RoundType) => {
+    setTargetRound(round);
+    setParseError(null);
+    if (isSelectionRoundType(round)) {
+      setManualStatus('Selected');
+    } else if (round === 'waiting_list') {
+      setManualStatus('Waiting');
+    } else {
+      setManualStatus('Spot Eligible');
+    }
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
     if (!selectedFile) return;
+
+    const missingErr = getMissingConfigError('uploading an Excel sheet');
+    if (missingErr || !targetPhase || !targetRound) {
+      setParseError(missingErr || 'Please complete Phase and Target Section & Round selection first.');
+      e.target.value = '';
+      return;
+    }
 
     setFile(selectedFile);
     setIsParsing(true);
@@ -154,45 +237,66 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setReflectedOicInfo(null);
 
     try {
-      const result = await parseExcelFile(selectedFile, targetRound);
+      const result = await parseExcelFile(selectedFile, targetRound, targetPhase);
       setParsedPreview(result);
     } catch (err) {
       setParseError(err instanceof Error ? err.message : 'Error reading spreadsheet');
     } finally {
       setIsParsing(false);
+      e.target.value = '';
     }
   };
 
   const handleConfirmImport = async () => {
     if (!parsedPreview || parsedPreview.candidates.length === 0) return;
+    const missingErr = getMissingConfigError('publishing student records');
+    if (missingErr || !targetPhase || !targetRound) {
+      setParseError(missingErr || 'Please complete Phase and Target Section & Round selection before publishing.');
+      return;
+    }
     setIsSaving(true);
     setParseError(null);
     try {
-      const isSelectionRound = targetRound === 'selection_round_1' || targetRound === 'selection_round_2';
-      const candidatesToPublish: MeritRecord[] = parsedPreview.candidates.map((c) => ({
+      const isSelectionRound = isSelectionRoundType(targetRound);
+      const defaultStatus: CandidateStatus = isSelectionRound
+        ? 'Selected'
+        : targetRound === 'waiting_list'
+        ? 'Waiting'
+        : 'Spot Eligible';
+      const candidatesToPublish: MeritRecord[] = parsedPreview.candidates.map((c, idx) => ({
         ...c,
+        phase: targetPhase,
         roundType: targetRound,
-        status: c.status || (isSelectionRound ? 'Selected' : 'Spot Eligible'),
+        status: c.status || defaultStatus,
+        ...(isSelectionRound
+          ? {}
+          : {
+              waitingRank: c.waitingRank || String(c.rank || idx + 1),
+              spotDestination: 'oic_spot_console' as const,
+            }),
         updatedAt: new Date().toISOString(),
       }));
 
       await onAddRecords(candidatesToPublish, syncMode === 'replace');
 
-      const roundName = targetRound.replace(/_/g, ' ').toUpperCase();
+      const phaseLabel = formatPhaseLabel(targetPhase);
+      const roundLabel = formatRoundLabel(targetRound);
+      const destinationLabel = isSelectionRound
+        ? 'Selection Rounds & Status'
+        : 'OIC Spot Reporting Console';
       setSuccessMessage(
-        `Successfully synced ${candidatesToPublish.length} clean student records to ${roundName}! All data is live with 0 duplicates and reflected in the OIC Reporting Console.`
+        isSelectionRound
+          ? `Successfully synced ${candidatesToPublish.length} student records to ${phaseLabel} · ${roundLabel}! Sent to ${destinationLabel} and reflected in OIC Reporting Console.`
+          : `Successfully synced ${candidatesToPublish.length} student records to ${phaseLabel} · ${roundLabel}! Sent directly to OIC Spot Reporting Console.`
       );
       setReflectedOicInfo({
         count: candidatesToPublish.length,
-        roundName,
+        roundName: `${phaseLabel} · ${roundLabel}`,
+        section: isSelectionRound ? 'selection' : 'spot',
       });
 
       setFile(null);
       setParsedPreview(null);
-
-      if (onOpenOicReporting) {
-        onOpenOicReporting();
-      }
     } catch (err) {
       setParseError(err instanceof Error ? err.message : 'Failed to save to database');
     } finally {
@@ -217,10 +321,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
+  const handleConfirmClearDatabase = async () => {
+    if (!onClearDatabase) return;
+    setIsClearingDatabase(true);
+    setParseError(null);
+    try {
+      const result = await onClearDatabase({ includeNotices: clearNoticesAlso });
+      const count = result && typeof result.deletedCount === 'number' ? result.deletedCount : records.length;
+      setShowClearConfirm(false);
+      setClearNoticesAlso(false);
+      setReflectedOicInfo(null);
+      setParsedPreview(null);
+      setFile(null);
+      setSuccessMessage(
+        count > 0
+          ? `Cleared all ${count} student records${clearNoticesAlso ? ' and admission notices' : ''} from Firestore and local cache.`
+          : `Database cleared${clearNoticesAlso ? ' (including admission notices)' : ''}. All student records have been removed.`
+      );
+      setTimeout(() => setSuccessMessage(null), 5000);
+    } catch (err) {
+      setShowClearConfirm(false);
+      setParseError(err instanceof Error ? err.message : 'Failed to clear database');
+    } finally {
+      setIsClearingDatabase(false);
+    }
+  };
+
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const missingErr = getMissingConfigError('adding a candidate');
+    if (missingErr || !targetPhase || !targetRound) {
+      setParseError(missingErr || 'Please complete Phase and Target Section & Round selection before adding a candidate.');
+      return;
+    }
     if (!manualBarcode.trim() || !manualName.trim()) {
-      alert('Please provide at least Barcode and Student Name.');
+      setParseError('Please provide at least Barcode Number and Applicant Name.');
       return;
     }
 
@@ -239,6 +374,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       stream: manualStream,
       majorSubject: manualMajorSubject.trim(),
       subject: manualMajorSubject.trim(),
+      phase: targetPhase,
       roundType: targetRound,
       category: manualSocialCategory.toUpperCase(),
       email: manualEmail.trim() || `${manualName.toLowerCase().replace(/\s+/g, '.')}@admission.in`,
@@ -246,22 +382,41 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       status: manualStatus,
       reportingDate: manualAdmissionDate.trim() || '2026-11-06',
       reportingTime: '10:00 AM - 01:00 PM',
+      ...(isSelectionRoundType(targetRound)
+        ? {}
+        : {
+            waitingRank: manualRank.trim() || '1',
+            spotDestination: 'oic_spot_console' as const,
+          }),
       notes: 'Manually added by admission officer.',
       updatedAt: new Date().toISOString(),
     };
 
     setIsSaving(true);
+    setParseError(null);
     try {
       await onAddRecords([newCandidate]);
       setShowManualForm(false);
-      setSuccessMessage(`Candidate ${manualName} successfully added!`);
+      const isSelectionRound = isSelectionRoundType(targetRound);
+      const phaseLabel = formatPhaseLabel(targetPhase);
+      const roundLabel = formatRoundLabel(targetRound);
+      setSuccessMessage(
+        `Candidate ${manualName} added to ${phaseLabel} · ${roundLabel} and sent to ${
+          isSelectionRound ? 'Selection Rounds & Status' : 'OIC Spot Reporting Console'
+        }!`
+      );
+      setReflectedOicInfo({
+        count: 1,
+        roundName: `${phaseLabel} · ${roundLabel}`,
+        section: isSelectionRound ? 'selection' : 'spot',
+      });
       setManualBarcode('');
       setManualName('');
       setManualMobile('');
       setManualEmail('');
-      setTimeout(() => setSuccessMessage(null), 3000);
+      setTimeout(() => setSuccessMessage(null), 4000);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to add candidate');
+      setParseError(err instanceof Error ? err.message : 'Failed to add candidate');
     } finally {
       setIsSaving(false);
     }
@@ -585,15 +740,38 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
                 <span>{successMessage}</span>
               </div>
-              {reflectedOicInfo && onOpenOicReporting && (
-                <button
-                  type="button"
-                  onClick={onOpenOicReporting}
-                  className="px-3.5 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold text-xs rounded-lg transition-colors cursor-pointer shrink-0 flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5 text-cobalt-950" />
-                  <span>View in OIC Reporting Console</span>
-                </button>
+              {reflectedOicInfo && (
+                <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  {reflectedOicInfo.section === 'selection' && onOpenSelectionRounds && (
+                    <button
+                      type="button"
+                      onClick={onOpenSelectionRounds}
+                      className="px-3.5 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-bold text-xs rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      View in Selection Rounds & Status
+                    </button>
+                  )}
+                  {reflectedOicInfo.section === 'spot' && onOpenOicSpotReporting && (
+                    <button
+                      type="button"
+                      onClick={onOpenOicSpotReporting}
+                      className="px-3.5 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold text-xs rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-cobalt-950" />
+                      <span>Open OIC Spot Reporting Console</span>
+                    </button>
+                  )}
+                  {reflectedOicInfo.section === 'selection' && onOpenOicReporting && (
+                    <button
+                      type="button"
+                      onClick={onOpenOicReporting}
+                      className="px-3.5 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold text-xs rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-cobalt-950" />
+                      <span>OIC Reporting Console</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -615,7 +793,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <span>Officer-in-Charge (OIC) Login Credential Keystore</span>
                   </h3>
                   <p className="text-xs text-cobalt-800 mt-0.5">
-                    Admin can edit IDs, passwords, and desk allocations for <strong>&apos;OIC reporting&apos;</strong> and <strong>&apos;OIC roll no&apos;</strong>.
+                    Admin can edit IDs, passwords, and desk allocations for <strong>&apos;OIC reporting&apos;</strong>, <strong>&apos;OIC spot reporting&apos;</strong>, <strong>&apos;OIC roll no&apos;</strong>, and <strong>&apos;Verifying Officer&apos;</strong>.
                   </p>
                 </div>
 
@@ -634,7 +812,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {officerCredentials.map((officer, index) => {
                   const isVisible = visiblePasswordIds[officer.id];
-                  const isReporting = officer.role === 'OIC reporting';
 
                   return (
                     <div
@@ -717,8 +894,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                       <div className="flex items-center justify-between text-[11px] text-cobalt-800 pt-1 border-t border-cobalt-200">
                         <span>
-                          {isReporting
-                            ? 'Powers: Physical reporting & certificate approvals'
+                          {officer.role === 'OIC spot reporting'
+                            ? 'Powers: Spot reporting & waiting-rank verification'
+                            : officer.role === 'OIC reporting'
+                            ? 'Powers: Physical reporting & daily token desk'
+                            : officer.role === 'Verifying Officer'
+                            ? 'Powers: Original document scrutiny & approvals'
                             : 'Powers: Allotting college roll nos & confirming admission'}
                         </span>
                         <button
@@ -998,29 +1179,62 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <div>
                     <h3 className="text-sm font-bold text-cobalt-950 font-outfit flex items-center gap-2">
                       <FileSpreadsheet className="w-4 h-4 text-cobalt-600" />
-                      <span>Upload SAMS Merit Excel Sheet (10 Admission Fields)</span>
+                      <span>
+                        {targetSection === 'spot'
+                          ? 'Upload Spot Reporting Excel Sheet (With Waiting Rank)'
+                          : 'Upload SAMS Merit Excel Sheet (10 Admission Fields)'}
+                      </span>
                     </h3>
                     <p className="text-xs text-cobalt-800 mt-1 leading-relaxed">
-                      Automatically imports and maps: <strong className="text-cobalt-950">Barcode No</strong>,{' '}
-                      <strong className="text-cobalt-950">Applicant Name</strong>, <strong className="text-cobalt-950">Admission Date</strong>,{' '}
-                      <strong className="text-cobalt-950">Mark(%)</strong>, <strong className="text-cobalt-950">Social Category</strong>,{' '}
-                      <strong className="text-cobalt-950">Selection Category</strong>, <strong className="text-cobalt-950">Mobile Number</strong>,{' '}
-                      <strong className="text-cobalt-950">Board Name</strong>, <strong className="text-cobalt-950">Stream</strong>, and{' '}
-                      <strong className="text-cobalt-950">Major Subject</strong>.
+                      {targetSection === 'spot' ? (
+                        <>
+                          Automatically imports and maps: <strong className="text-cobalt-950">Barcode No</strong>,{' '}
+                          <strong className="text-cobalt-950">Applicant Name</strong>,{' '}
+                          <strong className="text-cobalt-950">Waiting Rank</strong>,{' '}
+                          <strong className="text-cobalt-950">Mark(%)</strong>,{' '}
+                          <strong className="text-cobalt-950">Social Category</strong>,{' '}
+                          <strong className="text-cobalt-950">Mobile Number</strong>,{' '}
+                          <strong className="text-cobalt-950">Board Name</strong>,{' '}
+                          <strong className="text-cobalt-950">Stream</strong>, and{' '}
+                          <strong className="text-cobalt-950">Major Subject</strong>.
+                        </>
+                      ) : (
+                        <>
+                          Automatically imports and maps: <strong className="text-cobalt-950">Barcode No</strong>,{' '}
+                          <strong className="text-cobalt-950">Applicant Name</strong>, <strong className="text-cobalt-950">Admission Date</strong>,{' '}
+                          <strong className="text-cobalt-950">Mark(%)</strong>, <strong className="text-cobalt-950">Social Category</strong>,{' '}
+                          <strong className="text-cobalt-950">Selection Category</strong>, <strong className="text-cobalt-950">Mobile Number</strong>,{' '}
+                          <strong className="text-cobalt-950">Board Name</strong>, <strong className="text-cobalt-950">Stream</strong>, and{' '}
+                          <strong className="text-cobalt-950">Major Subject</strong>.
+                        </>
+                      )}
                     </p>
                     <div className="flex flex-wrap gap-1.5 mt-2">
-                      {[
-                        '1. Barcode No',
-                        '2. Applicant Name',
-                        '3. Admission Date',
-                        '4. Mark(%)',
-                        '5. Social Category',
-                        '6. Selection Category',
-                        '7. Mobile Number',
-                        '8. Board Name',
-                        '9. Stream',
-                        '10. Major Subject',
-                      ].map((fieldBadge, idx) => (
+                      {(targetSection === 'spot'
+                        ? [
+                            '1. Barcode No',
+                            '2. Applicant Name',
+                            '3. Waiting Rank',
+                            '4. Mark(%)',
+                            '5. Social Category',
+                            '6. Mobile Number',
+                            '7. Board Name',
+                            '8. Stream',
+                            '9. Major Subject',
+                          ]
+                        : [
+                            '1. Barcode No',
+                            '2. Applicant Name',
+                            '3. Admission Date',
+                            '4. Mark(%)',
+                            '5. Social Category',
+                            '6. Selection Category',
+                            '7. Mobile Number',
+                            '8. Board Name',
+                            '9. Stream',
+                            '10. Major Subject',
+                          ]
+                      ).map((fieldBadge, idx) => (
                         <span
                           key={idx}
                           className="text-[10px] px-2 py-0.5 rounded bg-snow-50 border border-cobalt-200 text-cobalt-900 font-mono font-medium"
@@ -1034,12 +1248,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
                     <button
                       type="button"
-                      onClick={() => downloadSampleTemplate(targetRound)}
+                      onClick={() => downloadSampleTemplate(targetRound || (targetSection === 'spot' ? 'Spot_Reporting' : 'Selection_Round'))}
                       className="px-3.5 py-2 text-xs text-snow-50 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 rounded-lg font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
-                      title="Download blank sample Excel template with 10 exact column headers"
+                      title={
+                        targetSection === 'spot'
+                          ? 'Download Spot Reporting Excel template with Waiting Rank column'
+                          : 'Download blank sample Excel template with 10 exact column headers'
+                      }
                     >
                       <Download className="w-3.5 h-3.5 text-acid-400" />
-                      <span>Download 10-Field Template</span>
+                      <span>{targetSection === 'spot' ? 'Download Spot Template' : 'Download 10-Field Template'}</span>
                     </button>
                     <button
                       type="button"
@@ -1056,52 +1274,174 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </div>
                 </div>
 
-                {/* Target Round Picker & Sync Mode */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-cobalt-950 font-bold">Target Section & Round:</span>
-                    <select
-                      value={targetRound}
-                      onChange={(e) => setTargetRound(e.target.value as RoundType)}
-                      className="bg-snow-50 border border-cobalt-200 text-xs text-cobalt-950 font-semibold rounded-lg px-2.5 py-2 focus:border-cobalt-600 focus:outline-none"
-                    >
-                      <option value="selection_round_1">Selection Round 1</option>
-                      <option value="selection_round_2">Selection Round 2</option>
-                      <option value="spot_round_1">Spot Admission Round</option>
-                      <option value="waiting_list">Waiting List</option>
-                    </select>
+                {/* Step 1: Compulsory Phase Selector -> Step 2: Target Section (Selection Round vs Spot Reporting) & Round -> Sync Mode */}
+                <div className="space-y-3 pt-1">
+                  {/* First: Compulsory Admission Phase Selection */}
+                  <div
+                    className={`rounded-xl p-3 border transition-colors ${
+                      !targetPhase
+                        ? 'bg-amber-50/90 border-amber-300'
+                        : 'bg-snow-50 border-cobalt-200'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs text-cobalt-950 font-bold">
+                          1. Admission Phase <span className="text-rose-600">*</span>
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                            targetPhase
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-amber-100 text-amber-900 border-amber-300'
+                          }`}
+                        >
+                          {targetPhase ? `Selected: ${formatPhaseLabel(targetPhase)}` : 'Required — Choose Phase'}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {ADMISSION_PHASES.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => {
+                              setTargetPhase(p.id);
+                              setParseError(null);
+                            }}
+                            className={`px-3.5 py-1.5 rounded-lg text-xs transition-all whitespace-nowrap cursor-pointer ${
+                              targetPhase === p.id
+                                ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm ring-1 ring-acid-600'
+                                : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+                            }`}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {!targetPhase && (
+                      <p className="text-[11px] text-amber-900 font-medium mt-1.5">
+                        Compulsory: Select Phase I, Phase II, or Phase III before uploading an Excel sheet or adding candidates.
+                      </p>
+                    )}
                   </div>
 
-                  <div className="flex items-center gap-1.5 bg-snow-50 p-1 rounded-lg border border-cobalt-200 flex-wrap">
-                    <span className="text-[11px] text-cobalt-800 pl-1.5 font-bold">Sync Mode:</span>
-                    <button
-                      type="button"
-                      onClick={() => setSyncMode('replace')}
-                      className={`px-2.5 py-1.5 rounded text-[11px] transition-all whitespace-nowrap cursor-pointer ${
-                        syncMode === 'replace'
-                          ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-xs'
-                          : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
-                      }`}
-                      title="Replaces records for target round - eliminates duplicate rows"
-                    >
-                      Clean Sync (Zero Duplicates)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSyncMode('merge')}
-                      className={`px-2.5 py-1.5 rounded text-[11px] transition-all whitespace-nowrap cursor-pointer ${
-                        syncMode === 'merge'
-                          ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-xs'
-                          : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
-                      }`}
-                      title="Updates matching barcodes and adds new records"
-                    >
-                      Merge & Update
-                    </button>
+                  {/* Second: Compulsory Target Section (Selection Round vs Spot Reporting), Compulsory Round Picker & Sync Mode */}
+                  <div
+                    className={`rounded-xl p-3 border transition-colors ${
+                      !targetSection || (targetSection === 'selection' && !targetRound)
+                        ? 'bg-amber-50/90 border-amber-300'
+                        : 'bg-snow-50 border-cobalt-200'
+                    }`}
+                  >
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-wrap">
+                        <span className="text-xs text-cobalt-950 font-bold whitespace-nowrap">
+                          2. Target Section &amp; Round <span className="text-rose-600">*</span>:
+                        </span>
+
+                        {/* Section Choice: Selection Round vs Spot Reporting */}
+                        <div className="flex items-center gap-1.5 bg-snow-200 p-1 rounded-lg border border-cobalt-200">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectSection('selection')}
+                            className={`px-3 py-1.5 rounded-md text-xs transition-all whitespace-nowrap cursor-pointer ${
+                              targetSection === 'selection'
+                                ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-xs'
+                                : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+                            }`}
+                          >
+                            Selection Round
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectSection('spot')}
+                            className={`px-3 py-1.5 rounded-md text-xs transition-all whitespace-nowrap cursor-pointer ${
+                              targetSection === 'spot'
+                                ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-xs'
+                                : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+                            }`}
+                          >
+                            Spot Reporting
+                          </button>
+                        </div>
+
+                        {/* Conditional Round Choice (Selection Round only; Spot Reporting has no sub-buttons) */}
+                        {targetSection === 'selection' && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[11px] font-bold text-cobalt-800">
+                              Round <span className="text-rose-600">*</span>:
+                            </span>
+                            {SELECTION_ROUNDS.map((r) => (
+                              <button
+                                key={r.id}
+                                type="button"
+                                onClick={() => handleSelectTargetRound(r.id)}
+                                className={`px-2.5 py-1.5 rounded-lg text-xs transition-all whitespace-nowrap cursor-pointer ${
+                                  targetRound === r.id
+                                    ? 'bg-cobalt-900 text-acid-300 font-bold border border-cobalt-950 shadow-xs'
+                                    : 'bg-snow-200 hover:bg-cobalt-100 text-cobalt-950 font-semibold border border-cobalt-200'
+                                }`}
+                              >
+                                {r.shortLabel}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 bg-snow-200 p-1 rounded-lg border border-cobalt-200 flex-wrap self-start lg:self-auto">
+                        <span className="text-[11px] text-cobalt-800 pl-1.5 font-bold">Sync Mode:</span>
+                        <button
+                          type="button"
+                          onClick={() => setSyncMode('replace')}
+                          className={`px-2.5 py-1.5 rounded text-[11px] transition-all whitespace-nowrap cursor-pointer ${
+                            syncMode === 'replace'
+                              ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-xs'
+                              : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+                          }`}
+                          title="Replaces records for target phase & round - eliminates duplicate rows"
+                        >
+                          Clean Sync (Zero Duplicates)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSyncMode('merge')}
+                          className={`px-2.5 py-1.5 rounded text-[11px] transition-all whitespace-nowrap cursor-pointer ${
+                            syncMode === 'merge'
+                              ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-xs'
+                              : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+                          }`}
+                          title="Updates matching barcodes and adds new records"
+                        >
+                          Merge &amp; Update
+                        </button>
+                      </div>
+                    </div>
+
+                    {!targetSection ? (
+                      <p className="text-[11px] text-amber-900 font-medium mt-1.5">
+                        Compulsory: Select Selection Round or Spot Reporting before uploading an Excel sheet or adding candidates.
+                      </p>
+                    ) : (
+                      targetSection === 'selection' &&
+                      !targetRound && (
+                        <p className="text-[11px] text-amber-900 font-medium mt-1.5">
+                          Compulsory: Select Round I, Round II, or Round III before uploading an Excel sheet or adding candidates.
+                        </p>
+                      )
+                    )}
                   </div>
                 </div>
 
-                <div className="border-2 border-dashed border-cobalt-300 hover:border-cobalt-600 rounded-xl p-6 text-center bg-snow-50 transition-colors">
+                <div
+                  className={`border-2 border-dashed rounded-xl p-6 text-center transition-colors ${
+                    isSelectionConfigured
+                      ? 'border-cobalt-300 hover:border-cobalt-600 bg-snow-50'
+                      : 'border-amber-300 bg-snow-50/70'
+                  }`}
+                >
                   <input
                     type="file"
                     id="excelUploadInput"
@@ -1117,7 +1457,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       {file ? file.name : 'Click to select or drag and drop SAMS Excel Sheet'}
                     </div>
                     <p className="text-xs text-cobalt-700">
-                      Supported formats: Microsoft Excel (.xlsx, .xls) and Comma-Separated Values (.csv)
+                      {isSelectionConfigured && targetPhase && targetRound
+                        ? `Target: ${formatPhaseLabel(targetPhase)} · ${formatRoundLabel(targetRound)} → ${
+                            targetSection === 'selection' ? 'Selection Rounds & Status' : 'OIC Spot Reporting Console'
+                          }`
+                        : !targetPhase
+                        ? 'Compulsory: Select Admission Phase (Phase I, Phase II, or Phase III) above first'
+                        : !targetSection
+                        ? 'Compulsory: Select Target Section (Selection Round or Spot Reporting) above first'
+                        : 'Compulsory: Select Round I, Round II, or Round III above first'}
                     </p>
                   </label>
                 </div>
@@ -1134,22 +1482,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div className="text-xs text-cobalt-950 font-bold flex items-center gap-2 flex-wrap">
                         <span>Parsed {parsedPreview.candidates.length} candidates from {file?.name}</span>
-                        {(targetRound === 'selection_round_1' || targetRound === 'selection_round_2') && (
+                        {targetPhase && targetRound && (
+                          <span className="text-[10px] font-mono font-bold text-cobalt-950 bg-snow-200 border border-cobalt-300 px-2 py-0.5 rounded-md">
+                            {formatPhaseLabel(targetPhase)} · {formatRoundLabel(targetRound)}
+                          </span>
+                        )}
+                        {targetRound && (
                           <span className="text-[10px] font-mono font-bold text-cobalt-950 bg-acid-300 border border-acid-500 px-2 py-0.5 rounded-md">
-                            Reflects to OIC Reporting Console
+                            → {isSelectionRoundType(targetRound) ? 'Selection Rounds & Status' : 'OIC Spot Reporting Console'}
                           </span>
                         )}
                       </div>
                       <button
                         onClick={handleConfirmImport}
-                        disabled={isSaving}
+                        disabled={isSaving || !isSelectionConfigured}
                         className="px-4 py-2 text-xs font-bold text-cobalt-950 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap cursor-pointer shadow-sm"
                       >
                         {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-cobalt-950" /> : <CheckCircle2 className="w-3.5 h-3.5 text-cobalt-950" />}
                         <span>
-                          {targetRound === 'selection_round_1' || targetRound === 'selection_round_2'
-                            ? 'Confirm & Reflect to OIC Reporting Console'
-                            : 'Confirm & Publish to Portal'}
+                          {targetSection === 'selection'
+                            ? 'Confirm & Send to Selection Rounds & Status'
+                            : 'Confirm & Send to OIC Spot Reporting Console'}
                         </span>
                       </button>
                     </div>
@@ -1161,10 +1514,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <th className="py-2.5 px-3">#</th>
                             <th className="py-2.5 px-3">1. Barcode No</th>
                             <th className="py-2.5 px-3">2. Applicant Name</th>
-                            <th className="py-2.5 px-3">3. Admission Date</th>
+                            <th className="py-2.5 px-3">
+                              {targetSection === 'spot' ? 'Waiting Rank' : '3. Admission Date'}
+                            </th>
                             <th className="py-2.5 px-3">4. Mark(%)</th>
-                            <th className="py-2.5 px-3">5. Social Cat</th>
-                            <th className="py-2.5 px-3">6. Selection Cat</th>
+                            <th className="py-2.5 px-3">
+                              {targetSection === 'spot' ? 'Social Cat' : '5. Social Cat'}
+                            </th>
+                            {targetSection !== 'spot' && (
+                              <th className="py-2.5 px-3">6. Selection Cat</th>
+                            )}
                             <th className="py-2.5 px-3">7. Mobile Number</th>
                             <th className="py-2.5 px-3">8. Board Name</th>
                             <th className="py-2.5 px-3">9. Stream</th>
@@ -1178,18 +1537,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               <td className="py-2 px-3 text-cobalt-700 tabular-nums">{i + 1}</td>
                               <td className="py-2 px-3 text-cobalt-950 font-bold">{c.barcodeNumber}</td>
                               <td className="py-2 px-3 text-cobalt-950 font-sans font-semibold">{c.applicantName || c.name}</td>
-                              <td className="py-2 px-3 text-cobalt-800">{c.admissionDate || c.reportingDate || 'N/A'}</td>
+                              <td className="py-2 px-3 text-cobalt-800">
+                                {targetSection === 'spot' ? (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-950 font-bold tabular-nums">
+                                    {c.waitingRank
+                                      ? /^\d+$/.test(String(c.waitingRank).trim())
+                                        ? `#${String(c.waitingRank).trim()}`
+                                        : c.waitingRank
+                                      : c.rank
+                                      ? `#${c.rank}`
+                                      : '-'}
+                                  </span>
+                                ) : (
+                                  c.admissionDate || c.reportingDate || 'N/A'
+                                )}
+                              </td>
                               <td className="py-2 px-3 text-cobalt-950 font-bold tabular-nums">{c.percentage}%</td>
                               <td className="py-2 px-3">
                                 <span className="px-1.5 py-0.5 rounded bg-snow-200 border border-cobalt-200 text-cobalt-900 text-[10px]">
                                   {c.socialCategory || c.category || 'GEN'}
                                 </span>
                               </td>
-                              <td className="py-2 px-3">
-                                <span className="px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-950 text-[10px]">
-                                  {c.selectionCategory || 'UR'}
-                                </span>
-                              </td>
+                              {targetSection !== 'spot' && (
+                                <td className="py-2 px-3">
+                                  <span className="px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-950 text-[10px]">
+                                    {c.selectionCategory || 'UR'}
+                                  </span>
+                                </td>
+                              )}
                               <td className="py-2 px-3 text-cobalt-900">{c.mobileNumber || c.mobile}</td>
                               <td className="py-2 px-3 text-cobalt-800 font-sans">{c.boardName || 'CHSE, Odisha'}</td>
                               <td className="py-2 px-3 font-sans text-cobalt-950">{c.stream}</td>
@@ -1218,7 +1593,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <form onSubmit={handleManualSubmit} className="bg-snow-200 border border-cobalt-200 rounded-xl p-5 space-y-4">
                   <h3 className="text-sm font-bold text-cobalt-950 font-outfit flex items-center gap-2">
                     <Plus className="w-4 h-4 text-cobalt-600" />
-                    <span>Add Individual Candidate to {targetRound.replace(/_/g, ' ').toUpperCase()} (10 Fields)</span>
+                    <span>
+                      Add Individual Candidate to {targetPhase ? formatPhaseLabel(targetPhase) : 'Phase (Required)'} ·{' '}
+                      {targetRound ? formatRoundLabel(targetRound) : 'Section & Round (Required)'} (10 Fields)
+                    </span>
                   </h3>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1246,16 +1624,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       />
                     </div>
 
-                    <div>
-                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">3. Admission Date *</label>
-                      <input
-                        type="date"
-                        required
-                        value={manualAdmissionDate}
-                        onChange={(e) => setManualAdmissionDate(e.target.value)}
-                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
-                      />
-                    </div>
+                    {targetSection === 'spot' ? (
+                      <div>
+                        <label className="text-[11px] font-bold text-cobalt-900 block mb-1">Waiting Rank *</label>
+                        <input
+                          type="text"
+                          required
+                          value={manualRank}
+                          onChange={(e) => setManualRank(e.target.value)}
+                          placeholder="e.g. 1 or WL-05"
+                          className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="text-[11px] font-bold text-cobalt-900 block mb-1">3. Admission Date *</label>
+                        <input
+                          type="date"
+                          required
+                          value={manualAdmissionDate}
+                          onChange={(e) => setManualAdmissionDate(e.target.value)}
+                          className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
+                        />
+                      </div>
+                    )}
 
                     <div>
                       <label className="text-[11px] font-bold text-cobalt-900 block mb-1">4. Mark(%) *</label>
@@ -1271,7 +1663,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </div>
 
                     <div>
-                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">5. Social Category</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">
+                        {targetSection === 'spot' ? 'Social Category' : '5. Social Category'}
+                      </label>
                       <select
                         value={manualSocialCategory}
                         onChange={(e) => setManualSocialCategory(e.target.value)}
@@ -1285,21 +1679,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </select>
                     </div>
 
-                    <div>
-                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">6. Selection Category</label>
-                      <select
-                        value={manualSelectionCategory}
-                        onChange={(e) => setManualSelectionCategory(e.target.value)}
-                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600"
-                      >
-                        <option value="UR">UR (Unreserved)</option>
-                        <option value="SC">SC</option>
-                        <option value="ST">ST</option>
-                        <option value="ESM">ESM (Ex-Servicemen)</option>
-                        <option value="PWD">PWD (Persons with Disability)</option>
-                        <option value="SEBC">SEBC</option>
-                      </select>
-                    </div>
+                    {targetSection !== 'spot' && (
+                      <div>
+                        <label className="text-[11px] font-bold text-cobalt-900 block mb-1">6. Selection Category</label>
+                        <select
+                          value={manualSelectionCategory}
+                          onChange={(e) => setManualSelectionCategory(e.target.value)}
+                          className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600"
+                        >
+                          <option value="UR">UR (Unreserved)</option>
+                          <option value="SC">SC</option>
+                          <option value="ST">ST</option>
+                          <option value="ESM">ESM (Ex-Servicemen)</option>
+                          <option value="PWD">PWD (Persons with Disability)</option>
+                          <option value="SEBC">SEBC</option>
+                        </select>
+                      </div>
+                    )}
 
                     <div>
                       <label className="text-[11px] font-bold text-cobalt-900 block mb-1">7. Mobile Number *</label>
@@ -1349,15 +1745,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       />
                     </div>
 
-                    <div>
-                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">Merit Rank</label>
-                      <input
-                        type="number"
-                        value={manualRank}
-                        onChange={(e) => setManualRank(e.target.value)}
-                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
-                      />
-                    </div>
+                    {targetSection !== 'spot' && (
+                      <div>
+                        <label className="text-[11px] font-bold text-cobalt-900 block mb-1">Merit Rank</label>
+                        <input
+                          type="number"
+                          value={manualRank}
+                          onChange={(e) => setManualRank(e.target.value)}
+                          className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
+                        />
+                      </div>
+                    )}
 
                     <div>
                       <label className="text-[11px] font-bold text-cobalt-900 block mb-1">Status</label>
@@ -1447,12 +1845,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     {onClearDatabase && (
                       <button
                         type="button"
-                        onClick={onClearDatabase}
-                        className="px-3 py-1.5 text-xs text-snow-50 bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-rose-600 hover:to-rose-700 rounded-lg font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                        onClick={() => setShowClearConfirm(true)}
+                        disabled={isClearingDatabase}
+                        className="px-3 py-1.5 text-xs text-snow-50 bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-rose-600 hover:to-rose-700 rounded-lg font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50"
                         title="Permanently clear all student records from database and local storage"
                       >
-                        <Trash2 className="w-3.5 h-3.5 text-snow-50" />
-                        <span className="hidden sm:inline">Clear All Database</span>
+                        {isClearingDatabase ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-snow-50" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5 text-snow-50" />
+                        )}
+                        <span className="hidden sm:inline">
+                          {isClearingDatabase ? 'Clearing...' : 'Clear All Database'}
+                        </span>
                       </button>
                     )}
                     <button
@@ -1472,13 +1877,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       <tr>
                         <th className="py-2.5 px-3">Barcode No</th>
                         <th className="py-2.5 px-3">Applicant Name</th>
-                        <th className="py-2.5 px-3">Admission Date</th>
+                        <th className="py-2.5 px-3">Admission Date / Waiting Rank</th>
                         <th className="py-2.5 px-3">Mark(%)</th>
                         <th className="py-2.5 px-3">Social / Selection</th>
                         <th className="py-2.5 px-3">Mobile Number</th>
                         <th className="py-2.5 px-3">Board Name</th>
                         <th className="py-2.5 px-3">Stream & Major Subject</th>
-                        <th className="py-2.5 px-3">Round</th>
+                        <th className="py-2.5 px-3">Phase &amp; Round</th>
                         <th className="py-2.5 px-3">Status</th>
                         <th className="py-2.5 px-3 text-right">Action</th>
                       </tr>
@@ -1488,15 +1893,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <tr key={r.id} className="hover:bg-cobalt-50/70">
                           <td className="py-2 px-3 font-mono text-cobalt-950 font-bold">{r.barcodeNumber}</td>
                           <td className="py-2 px-3 font-semibold text-cobalt-950">{r.applicantName || r.name}</td>
-                          <td className="py-2 px-3 font-mono text-cobalt-800 text-[11px]">{r.admissionDate || r.reportingDate || 'N/A'}</td>
+                          <td className="py-2 px-3 font-mono text-cobalt-800 text-[11px]">
+                            {isSpotRoundType(r.roundType) ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-950 font-bold tabular-nums">
+                                WL{' '}
+                                {r.waitingRank
+                                  ? /^\d+$/.test(String(r.waitingRank).trim())
+                                    ? `#${String(r.waitingRank).trim()}`
+                                    : r.waitingRank
+                                  : r.rank
+                                  ? `#${r.rank}`
+                                  : '-'}
+                              </span>
+                            ) : (
+                              r.admissionDate || r.reportingDate || 'N/A'
+                            )}
+                          </td>
                           <td className="py-2 px-3 font-mono text-cobalt-950 font-bold tabular-nums">{r.percentage}%</td>
                           <td className="py-2 px-3">
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-snow-200 border border-cobalt-200 text-cobalt-900 mr-1">
                               {r.socialCategory || r.category || 'GEN'}
                             </span>
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-cobalt-50 text-cobalt-950 border border-cobalt-200">
-                              {r.selectionCategory || 'UR'}
-                            </span>
+                            {!isSpotRoundType(r.roundType) && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-cobalt-50 text-cobalt-950 border border-cobalt-200">
+                                {r.selectionCategory || 'UR'}
+                              </span>
+                            )}
                           </td>
                           <td className="py-2 px-3 font-mono text-cobalt-800 text-[11px]">{r.mobileNumber || r.mobile}</td>
                           <td className="py-2 px-3 text-cobalt-800 text-[11px]">{r.boardName || 'CHSE, Odisha'}</td>
@@ -1505,7 +1927,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <span className="text-cobalt-800">{r.majorSubject || r.subject}</span>
                           </td>
                           <td className="py-2 px-3 text-[11px] font-mono text-cobalt-800">
-                            {r.roundType.replace(/_/g, ' ')}
+                            <span className="px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-950 font-bold mr-1">
+                              {formatPhaseLabel(getRecordPhase(r))}
+                            </span>
+                            <span>{formatRoundLabel(r.roundType)}</span>
                           </td>
                           <td className="py-2 px-3">
                             <select
@@ -1573,6 +1998,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   >
                     <option value="Verifying Officer">Verifying Officer (Document Verification Desk)</option>
                     <option value="OIC reporting">OIC reporting (Physical Reporting & Token Desk)</option>
+                    <option value="OIC spot reporting">OIC spot reporting (Spot Reporting & Waiting Rank Desk)</option>
                     <option value="OIC roll no">OIC roll no (Roll Allotment & Admission Confirmation)</option>
                     <option value="Super Admin">Super Admin (Central Control)</option>
                   </select>
@@ -1656,6 +2082,79 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </div>
           </div>
         )}
+
+        {/* Clear All Database Confirmation Modal */}
+        {showClearConfirm &&
+          createPortal(
+            <div className="fixed inset-0 z-50 bg-cobalt-950/65 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-snow-50 border border-cobalt-200 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
+                <div className="p-4 border-b border-cobalt-500/30 flex items-center justify-between bg-gradient-to-r from-cobalt-900 via-cobalt-800 to-cobalt-700 text-snow-50">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-acid-400" />
+                    <h3 className="text-sm font-bold text-snow-50 font-outfit">
+                      Confirm Clear All Database
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => !isClearingDatabase && setShowClearConfirm(false)}
+                    disabled={isClearingDatabase}
+                    className="p-1.5 bg-cobalt-950/60 hover:bg-acid-400 hover:text-cobalt-950 text-snow-50 rounded-lg cursor-pointer transition-colors disabled:opacity-50"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="p-5 space-y-4 text-xs text-cobalt-900">
+                  <p className="leading-relaxed">
+                    Are you sure you want to permanently clear all{' '}
+                    <strong className="text-cobalt-950 font-mono">{records.length}</strong> student merit records,
+                    token logs, and cached entries from Firestore and local storage? This action cannot be undone.
+                  </p>
+
+                  {notices.length > 0 && (
+                    <label className="flex items-center gap-2.5 p-3 rounded-xl bg-snow-200 border border-cobalt-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={clearNoticesAlso}
+                        onChange={(e) => setClearNoticesAlso(e.target.checked)}
+                        disabled={isClearingDatabase}
+                        className="w-4 h-4 accent-cobalt-700 rounded cursor-pointer"
+                      />
+                      <span className="text-xs font-semibold text-cobalt-950">
+                        Also clear all uploaded Admission Notices ({notices.length})
+                      </span>
+                    </label>
+                  )}
+
+                  <div className="flex justify-end gap-2 pt-2 border-t border-cobalt-200">
+                    <button
+                      type="button"
+                      onClick={() => setShowClearConfirm(false)}
+                      disabled={isClearingDatabase}
+                      className="px-4 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 rounded-lg font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmClearDatabase}
+                      disabled={isClearingDatabase}
+                      className="px-4 py-2 bg-gradient-to-r from-rose-600 to-rose-700 hover:from-rose-700 hover:to-rose-800 text-snow-50 font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-50"
+                    >
+                      {isClearingDatabase ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-snow-50" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5 text-snow-50" />
+                      )}
+                      <span>{isClearingDatabase ? 'Clearing...' : 'Yes, Clear All Database'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>,
+            document.body
+          )}
 
         {/* Footer */}
         <div className="p-4 border-t border-cobalt-200 bg-snow-200 flex items-center justify-between text-xs text-cobalt-800">

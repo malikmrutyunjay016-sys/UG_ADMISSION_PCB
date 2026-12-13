@@ -22,16 +22,18 @@ import {
 import { AdminSession } from './AdminLoginModal';
 import { AdmissionNotice } from '../types/admission';
 
-export type NavTab = 'home' | 'selection' | 'spot' | 'guide' | 'admin' | 'oic' | 'verification' | 'rollno';
+export type NavTab = 'home' | 'selection' | 'spot' | 'guide' | 'admin' | 'oic' | 'oic_spot' | 'verification' | 'rollno';
 
 interface NavbarProps {
   currentUser: User | null;
   isAdmin: boolean;
   adminSession?: AdminSession | null;
   canAccessOicReporting: boolean;
+  canAccessOicSpotReporting?: boolean;
   canAccessVerification?: boolean;
   canAccessOicRollNo?: boolean;
   reportingCount?: number;
+  spotReportingCount?: number;
   verifiedCount?: number;
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
@@ -51,8 +53,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   isAdmin,
   adminSession,
   canAccessOicReporting,
+  canAccessOicSpotReporting = false,
+  canAccessVerification = false,
   canAccessOicRollNo = false,
   reportingCount = 0,
+  spotReportingCount = 0,
   verifiedCount = 0,
   activeTab,
   setActiveTab,
@@ -66,6 +71,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const isVO = adminSession?.role === 'Verifying Officer';
   const isRollNo = adminSession?.role === 'OIC roll no';
+  const isOicSpot = adminSession?.role === 'OIC spot reporting';
 
   const sortedNotices = [...notices].sort((a, b) => {
     if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
@@ -268,6 +274,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                       setActiveTab('rollno');
                     } else if (isVO) {
                       setActiveTab('verification');
+                    } else if (isOicSpot) {
+                      setActiveTab('oic_spot');
                     } else if (canAccessOicReporting) {
                       setActiveTab('oic');
                     }
@@ -276,7 +284,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                     (isAdmin && activeTab === 'admin') ||
                     (isRollNo && activeTab === 'rollno') ||
                     (isVO && activeTab === 'verification') ||
-                    (!isAdmin && !isRollNo && !isVO && activeTab === 'oic')
+                    (isOicSpot && activeTab === 'oic_spot') ||
+                    (!isAdmin && !isRollNo && !isVO && !isOicSpot && activeTab === 'oic')
                       ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-300 text-cobalt-950'
                       : 'bg-snow-50 text-cobalt-950 border-snow-300 hover:bg-acid-300 hover:border-acid-400'
                   }`}
@@ -287,6 +296,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                       ? 'View OIC Roll Number Console'
                       : isVO
                       ? 'View Verification Officer Console'
+                      : isOicSpot
+                      ? 'View OIC Spot Reporting Console'
                       : 'View OIC Reporting Console'
                   }
                 >
@@ -464,106 +475,140 @@ export const Navbar: React.FC<NavbarProps> = ({
             </button>
           </div>
 
-          {/* Group 3: Official Consoles */}
-          <div className="space-y-1.5 pt-3 border-t border-cobalt-200">
-            <div className="px-2 text-[10px] font-mono font-bold uppercase tracking-widest text-cobalt-600">
-              Official Consoles
-            </div>
+          {/* Group 3: Official Consoles (Only visible to signed-in authorized officers/admins) */}
+          {(canAccessVerification || canAccessOicRollNo || canAccessOicReporting || canAccessOicSpotReporting || isAdmin) && (
+            <div className="space-y-1.5 pt-3 border-t border-cobalt-200">
+              <div className="px-2 text-[10px] font-mono font-bold uppercase tracking-widest text-cobalt-600">
+                Official Consoles
+              </div>
 
-            <button
-              type="button"
-              onClick={() => handleNavigate('verification')}
-              className={`w-full text-left px-3 py-2.5 rounded-xl text-xs flex items-center justify-between transition-all cursor-pointer ${
-                activeTab === 'verification'
-                  ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
-                  : 'text-cobalt-900 font-semibold hover:bg-cobalt-50'
-              }`}
-            >
-              <span className="flex items-center gap-2.5">
-                <FileCheck className={`w-4 h-4 ${activeTab === 'verification' ? 'text-cobalt-950' : 'text-cobalt-600'}`} />
-                <span>Verification Console</span>
-              </span>
-              {reportingCount > 0 ? (
-                <span
-                  className={`text-[10px] font-mono font-bold tabular-nums px-2 py-0.5 rounded-md ${
+              {canAccessVerification && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('verification')}
+                  className={`w-full text-left px-3 py-2.5 rounded-xl text-xs flex items-center justify-between transition-all cursor-pointer ${
                     activeTab === 'verification'
-                      ? 'bg-cobalt-950 text-acid-400'
-                      : 'bg-cobalt-100 text-cobalt-800'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                      : 'text-cobalt-900 font-semibold hover:bg-cobalt-50'
                   }`}
                 >
-                  {reportingCount}
-                </span>
-              ) : (
-                <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'verification' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
-              )}
-            </button>
-
-            {canAccessOicRollNo && (
-              <button
-                type="button"
-                onClick={() => handleNavigate('rollno')}
-                className={`w-full text-left px-3 py-2.5 rounded-xl text-xs flex items-center justify-between transition-all cursor-pointer ${
-                  activeTab === 'rollno'
-                    ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
-                    : 'text-cobalt-900 font-semibold hover:bg-cobalt-50'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Hash className={`w-4 h-4 ${activeTab === 'rollno' ? 'text-cobalt-950' : 'text-cobalt-600'}`} />
-                  <span>OIC Roll Number Console</span>
-                </span>
-                {verifiedCount > 0 ? (
-                  <span
-                    className={`text-[10px] font-mono font-bold tabular-nums px-2 py-0.5 rounded-md ${
-                      activeTab === 'rollno'
-                        ? 'bg-cobalt-950 text-acid-400'
-                        : 'bg-cobalt-100 text-cobalt-800'
-                    }`}
-                  >
-                    {verifiedCount}
+                  <span className="flex items-center gap-2.5">
+                    <FileCheck className={`w-4 h-4 ${activeTab === 'verification' ? 'text-cobalt-950' : 'text-cobalt-600'}`} />
+                    <span>Verification Console</span>
                   </span>
-                ) : (
-                  <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'rollno' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
-                )}
-              </button>
-            )}
+                  {reportingCount > 0 ? (
+                    <span
+                      className={`text-[10px] font-mono font-bold tabular-nums px-2 py-0.5 rounded-md ${
+                        activeTab === 'verification'
+                          ? 'bg-cobalt-950 text-acid-400'
+                          : 'bg-cobalt-100 text-cobalt-800'
+                      }`}
+                    >
+                      {reportingCount}
+                    </span>
+                  ) : (
+                    <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'verification' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
+                  )}
+                </button>
+              )}
 
-            {canAccessOicReporting && (
-              <button
-                type="button"
-                onClick={() => handleNavigate('oic')}
-                className={`w-full text-left px-3 py-2.5 rounded-xl text-xs flex items-center justify-between transition-all cursor-pointer ${
-                  activeTab === 'oic'
-                    ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
-                    : 'text-cobalt-900 font-semibold hover:bg-cobalt-50'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <ShieldCheck className={`w-4 h-4 ${activeTab === 'oic' ? 'text-cobalt-950' : 'text-cobalt-600'}`} />
-                  <span>OIC Reporting Console</span>
-                </span>
-                <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'oic' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
-              </button>
-            )}
+              {canAccessOicRollNo && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('rollno')}
+                  className={`w-full text-left px-3 py-2.5 rounded-xl text-xs flex items-center justify-between transition-all cursor-pointer ${
+                    activeTab === 'rollno'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                      : 'text-cobalt-900 font-semibold hover:bg-cobalt-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Hash className={`w-4 h-4 ${activeTab === 'rollno' ? 'text-cobalt-950' : 'text-cobalt-600'}`} />
+                    <span>OIC Roll Number Console</span>
+                  </span>
+                  {verifiedCount > 0 ? (
+                    <span
+                      className={`text-[10px] font-mono font-bold tabular-nums px-2 py-0.5 rounded-md ${
+                        activeTab === 'rollno'
+                          ? 'bg-cobalt-950 text-acid-400'
+                          : 'bg-cobalt-100 text-cobalt-800'
+                      }`}
+                    >
+                      {verifiedCount}
+                    </span>
+                  ) : (
+                    <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'rollno' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
+                  )}
+                </button>
+              )}
 
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => handleNavigate('admin')}
-                className={`w-full text-left px-3 py-2.5 rounded-xl text-xs flex items-center justify-between transition-all cursor-pointer ${
-                  activeTab === 'admin'
-                    ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
-                    : 'text-cobalt-900 font-semibold hover:bg-cobalt-50'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <ShieldCheck className={`w-4 h-4 ${activeTab === 'admin' ? 'text-cobalt-950' : 'text-cobalt-600'}`} />
-                  <span>Admin Control Portal</span>
-                </span>
-                <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'admin' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
-              </button>
-            )}
-          </div>
+              {canAccessOicReporting && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('oic')}
+                  className={`w-full text-left px-3 py-2.5 rounded-xl text-xs flex items-center justify-between transition-all cursor-pointer ${
+                    activeTab === 'oic'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                      : 'text-cobalt-900 font-semibold hover:bg-cobalt-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ShieldCheck className={`w-4 h-4 ${activeTab === 'oic' ? 'text-cobalt-950' : 'text-cobalt-600'}`} />
+                    <span>OIC Reporting Console</span>
+                  </span>
+                  <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'oic' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
+                </button>
+              )}
+
+              {canAccessOicSpotReporting && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('oic_spot')}
+                  className={`w-full text-left px-3 py-2.5 rounded-xl text-xs flex items-center justify-between transition-all cursor-pointer ${
+                    activeTab === 'oic_spot'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                      : 'text-cobalt-900 font-semibold hover:bg-cobalt-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Sparkles className={`w-4 h-4 ${activeTab === 'oic_spot' ? 'text-cobalt-950' : 'text-cobalt-600'}`} />
+                    <span>OIC Spot Reporting Console</span>
+                  </span>
+                  {spotReportingCount > 0 ? (
+                    <span
+                      className={`text-[10px] font-mono font-bold tabular-nums px-2 py-0.5 rounded-md ${
+                        activeTab === 'oic_spot'
+                          ? 'bg-cobalt-950 text-acid-400'
+                          : 'bg-cobalt-100 text-cobalt-800'
+                      }`}
+                    >
+                      {spotReportingCount}
+                    </span>
+                  ) : (
+                    <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'oic_spot' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
+                  )}
+                </button>
+              )}
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('admin')}
+                  className={`w-full text-left px-3 py-2.5 rounded-xl text-xs flex items-center justify-between transition-all cursor-pointer ${
+                    activeTab === 'admin'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                      : 'text-cobalt-900 font-semibold hover:bg-cobalt-50'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ShieldCheck className={`w-4 h-4 ${activeTab === 'admin' ? 'text-cobalt-950' : 'text-cobalt-600'}`} />
+                    <span>Admin Control Portal</span>
+                  </span>
+                  <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'admin' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Drawer Footer */}

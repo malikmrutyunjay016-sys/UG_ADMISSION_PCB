@@ -11,13 +11,22 @@
         "email": { "type": "string", "maxLength": 128, "description": "Student email address" },
         "stream": { "type": "string", "maxLength": 64, "description": "UG Academic stream: Arts, Science, Commerce, Self-Financing" },
         "subject": { "type": "string", "maxLength": 64, "description": "Honours subject allotted" },
-        "roundType": { "type": "string", "maxLength": 64, "description": "Selection or Spot round type identifier" },
+        "phase": { "type": "string", "maxLength": 32, "description": "Admission phase identifier: phase_1, phase_2, phase_3" },
+        "roundType": { "type": "string", "maxLength": 64, "description": "Selection round (I/II/III) or Spot/Waiting round identifier" },
         "category": { "type": "string", "maxLength": 32, "description": "Reservation quota: GEN, SC, ST, SEBC, PH, ESM" },
         "percentage": { "type": "number", "description": "+2 aggregate percentage" },
         "rank": { "type": "number", "description": "Merit rank in stream/subject" },
+        "waitingRank": { "type": "string", "maxLength": 32, "description": "Waiting rank / Spot rank for Spot Reporting candidates" },
         "status": { "type": "string", "maxLength": 64, "description": "Admission status: Selected, Provisionally Admitted, Waiting, Document Verification Pending, Confirmed" },
         "reportingDate": { "type": "string", "maxLength": 64, "description": "Physical reporting date for verification" },
         "reportingTime": { "type": "string", "maxLength": 64, "description": "Reporting time window" },
+        "tokenNumber": { "type": "number", "description": "Daily reporting token number" },
+        "tokenDate": { "type": "string", "maxLength": 32, "description": "Reporting token date YYYY-MM-DD" },
+        "rollNumber": { "type": "string", "maxLength": 64, "description": "Allotted college class roll number" },
+        "rollAllottedAt": { "type": "string", "maxLength": 64, "description": "Timestamp ISO string of roll allocation" },
+        "rollAllottedBy": { "type": "string", "maxLength": 128, "description": "Officer name who allotted roll number" },
+        "milestones": { "type": "object", "description": "Student progress across 01. Provisional Selection, 02. Report at College, 03. Physical Document Verification, 04. Final Roll Number Allocation" },
+        "spotDestination": { "type": "string", "maxLength": 32, "description": "Routing destination for Spot Reporting records: oic_spot_console or spot_waiting_list" },
         "notes": { "type": "string", "maxLength": 500, "description": "Special remarks or instructions" },
         "updatedAt": { "type": "string", "maxLength": 64, "description": "Timestamp ISO string of last edit" }
       },
@@ -74,6 +83,18 @@
         "assignedAt": { "type": "string", "maxLength": 64, "description": "Timestamp when designated" }
       },
       "required": ["email", "role"]
+    },
+    "rollNumberSettings": {
+      "title": "RollNumberSettings",
+      "description": "Admin-managed last used roll numbers per stream for OIC Roll Number Console",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Settings document ID" },
+        "streams": { "type": "object", "description": "Map of 9 roll-number streams to lastUsedRoll, prefix, lastNumber, and padLength" },
+        "updatedAt": { "type": "string", "maxLength": 64, "description": "Last update timestamp ISO string" },
+        "updatedBy": { "type": "string", "maxLength": 128, "description": "Admin or officer name who last updated counters" }
+      },
+      "required": ["id", "streams", "updatedAt"]
     }
   },
   "firestore": {
@@ -92,6 +113,10 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/adminUser" },
       "description": "List of administrative users with privileges"
+    },
+    "/roll_number_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/rollNumberSettings" },
+      "description": "Stream-wise last used roll number counters for OIC Roll Number Console"
     }
   }
 }

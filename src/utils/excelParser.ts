@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
-import { MeritRecord, RoundType, CandidateStatus, StreamType } from '../types/admission';
+import { MeritRecord, PhaseType, RoundType, CandidateStatus, StreamType } from '../types/admission';
 import { getTokenForCandidate } from './tokenManager';
+import { formatPhaseLabel, formatRoundLabel, getRecordPhase, isSpotRoundType } from './phaseRoundUtils';
 
 // Helper to convert Excel serial dates or various date string formats to standard YYYY-MM-DD
 function parseExcelDate(val: any): string {
@@ -104,7 +105,8 @@ function normalizeBoardName(val: string): string {
  */
 export function parseExcelFile(
   file: File, 
-  defaultRound: RoundType
+  defaultRound: RoundType,
+  defaultPhase?: PhaseType
 ): Promise<{ candidates: MeritRecord[]; rawCount: number }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -127,7 +129,7 @@ export function parseExcelFile(
           let count = 0;
           for (const cell of rowArr) {
             const s = String(cell).toLowerCase().trim();
-            if (/(barcode|caf|applicant|student|candidate|name|mark|percent|percentage|social|caste|selection|mobile|phone|board|stream|subject|honours|hons|quota|rank)/i.test(s)) {
+            if (/(barcode|caf|applicant|student|candidate|name|mark|percent|percentage|social|caste|selection|mobile|phone|board|stream|subject|honours|hons|quota|rank|wait|waiting|wl|spot)/i.test(s)) {
               count++;
             }
           }
@@ -148,8 +150,11 @@ export function parseExcelFile(
           throw new Error('The uploaded spreadsheet is empty or has no recognizable data rows.');
         }
 
-        // Deduplication map: Keyed by canonical Barcode or Student Name
+        const preserveDuplicates = isSpotRoundType(defaultRound);
+        const importBatchKey = Date.now().toString(36);
+        // Deduplication map for selection rounds; list for spot reporting (keeps duplicates)
         const uniqueCandidatesMap = new Map<string, MeritRecord>();
+        const spotCandidatesList: MeritRecord[] = [];
 
         rawRows.forEach((row, index) => {
           // Normalize column keys to lowercase without spaces and punctuation
@@ -283,8 +288,40 @@ export function parseExcelFile(
             'hons', 'coresubject', 'allottedsubject', 'honssubject', 'dept', 'specialization'
           );
 
-          // Extra optional fields for complete record
-          const rawRank = findField(/(merit\s*rank|^rank$|position|sl\s*no|serial\s*no)/i, 'rank', 'meritrank', 'position', 'slno', 'serialno');
+          // Extra optional fields for complete record (including Waiting Rank for Spot Reporting)
+          let rawWaitingRank: any = '';
+          const waitingRankExactKeys = [
+            'waitingrank', 'waitrank', 'waitlistrank', 'waitinglistrank',
+            'wlrank', 'wrank', 'waitingno', 'waitno', 'waitingslno', 'waitslno',
+            'waitposition', 'waitingposition', 'spotrank', 'spotwaitingrank',
+            'spotmeritrank', 'rankwaiting', 'waitinglistno', 'waitlistno',
+            'waitinglistposition', 'waiting'
+          ];
+          for (const key of waitingRankExactKeys) {
+            if (
+              normalizedRow[key] !== undefined &&
+              normalizedRow[key] !== null &&
+              String(normalizedRow[key]).trim() !== ''
+            ) {
+              rawWaitingRank = normalizedRow[key];
+              break;
+            }
+          }
+          if (rawWaitingRank === '') {
+            for (const [k, v] of Object.entries(row)) {
+              if (
+                /(wait(ing)?(\s*list)?[\s._-]*(rank|pos(ition)?|no|sl[\s._-]*no)|w[\s._-]*l[\s._-]*(rank|no)|w[\s._-]+rank|spot[\s._-]*(waiting|merit)?[\s._-]*rank|rank[\s._-]*\(?wait)/i.test(k) &&
+                !/(status|date|remark|note|time|cat)/i.test(k) &&
+                v !== undefined &&
+                v !== null &&
+                String(v).trim() !== ''
+              ) {
+                rawWaitingRank = v;
+                break;
+              }
+            }
+          }
+          const rawRank = findField(/(merit[\s._-]*rank|\brank\b|position|sl[\s._-]*no|serial[\s._-]*no)/i, 'rank', 'meritrank', 'position', 'slno', 'serialno');
           const rawStatus = findField(/(selection\s*status|admission\s*status|^status$)/i, 'status', 'selectionstatus', 'admissionstatus');
           const rawEmail = findField(/(email(\s*address|\s*id)?|^mail$)/i, 'email', 'emailaddress', 'emailid', 'mail');
           const rawReportingTime = findField(/(reporting\s*time|^time$|window|slot)/i, 'reportingtime', 'time', 'timewindow');
@@ -338,10 +375,28 @@ export function parseExcelFile(
             else if (/reject/i.test(stStr)) parsedStatus = 'Rejected';
           }
 
-          const parsedRank = parseInt(String(rawRank), 10) || (index + 1);
+          const effectiveRawRank =
+            rawWaitingRank !== '' && rawWaitingRank !== undefined && rawWaitingRank !== null
+              ? rawWaitingRank
+              : rawRank;
+          const rankDigitsMatch = String(effectiveRawRank).match(/\d+/);
+          const parsedRank = rankDigitsMatch ? parseInt(rankDigitsMatch[0], 10) : (index + 1);
+          const cleanWaitingRank = (
+            rawWaitingRank !== '' && rawWaitingRank !== undefined && rawWaitingRank !== null
+              ? String(rawWaitingRank).trim()
+              : rawRank !== '' && rawRank !== undefined && rawRank !== null
+              ? String(rawRank).trim()
+              : preserveDuplicates
+              ? String(index + 1)
+              : ''
+          ).slice(0, 32);
+
+          const recordId = preserveDuplicates
+            ? `spot_${defaultPhase || 'phase_3'}_${cleanBarcode}_${index + 1}_${importBatchKey}`
+            : cleanBarcode;
 
           const record: MeritRecord = {
-            id: cleanBarcode,
+            id: recordId,
             // 10 SAMS Fields:
             barcodeNumber: cleanBarcode,
             applicantName: cleanApplicantName,
@@ -359,9 +414,11 @@ export function parseExcelFile(
 
             // System Fields:
             email: cleanEmail,
+            ...(defaultPhase ? { phase: defaultPhase } : {}),
             roundType: defaultRound,
             category: cleanSocialCategory,
             rank: parsedRank,
+            ...(cleanWaitingRank ? { waitingRank: cleanWaitingRank } : {}),
             status: parsedStatus,
             reportingDate: cleanAdmissionDate,
             reportingTime: rawReportingTime ? String(rawReportingTime).trim() : '10:00 AM - 01:00 PM',
@@ -369,12 +426,18 @@ export function parseExcelFile(
             updatedAt: new Date().toISOString(),
           };
 
-          // Key for in-sheet deduplication: Primary by barcode, secondary by normalized student name
-          const dedupeKey = cleanBarcode || cleanApplicantName.toLowerCase().trim();
-          uniqueCandidatesMap.set(dedupeKey, record);
+          if (preserveDuplicates) {
+            spotCandidatesList.push(record);
+          } else {
+            // Key for in-sheet deduplication: Primary by barcode, secondary by normalized student name
+            const dedupeKey = cleanBarcode || cleanApplicantName.toLowerCase().trim();
+            uniqueCandidatesMap.set(dedupeKey, record);
+          }
         });
 
-        const candidates = Array.from(uniqueCandidatesMap.values());
+        const candidates = preserveDuplicates
+          ? spotCandidatesList
+          : Array.from(uniqueCandidatesMap.values());
         resolve({ candidates, rawCount: rawRows.length });
       } catch (err) {
         reject(err instanceof Error ? err : new Error(String(err)));
@@ -392,24 +455,38 @@ export function parseExcelFile(
 export function exportCandidatesToExcel(
   candidates: MeritRecord[], 
   fileName = 'Panchayat_College_Merit_List.xlsx',
-  tokenMap?: Map<string, number>
+  tokenMap?: Map<string, number>,
+  options?: { isSpotConsole?: boolean }
 ) {
+  const isSpotExport = Boolean(options?.isSpotConsole);
   const exportData = candidates.map((c, i) => {
-    const tokenNum = getTokenForCandidate(c, tokenMap);
-    return {
+    const tokenNum = isSpotExport ? 0 : getTokenForCandidate(c, tokenMap);
+    const baseRow: Record<string, string | number> = {
       'Sl No': i + 1,
       'Barcode No': c.barcodeNumber,
       'Applicant Name': c.applicantName || c.name,
-      ...(tokenNum > 0 ? { 'Token No': tokenNum } : {}),
-      'Admission Date': c.admissionDate || c.reportingDate || '2026-11-06',
-      'Mark(%)': c.percentage,
-      'Social Category': c.socialCategory || c.category || 'GEN',
-      'Selection Category': c.selectionCategory || 'UR',
+      ...(!isSpotExport && tokenNum > 0 ? { 'Token No': tokenNum } : {}),
+    };
+
+    if (isSpotExport) {
+      baseRow['Waiting Rank'] = c.waitingRank || (c.rank ? `#${c.rank}` : '-');
+      baseRow['Mark(%)'] = c.percentage;
+      baseRow['Social Category'] = c.socialCategory || c.category || 'GEN';
+    } else {
+      baseRow['Admission Date'] = c.admissionDate || c.reportingDate || '2026-11-06';
+      baseRow['Mark(%)'] = c.percentage;
+      baseRow['Social Category'] = c.socialCategory || c.category || 'GEN';
+      baseRow['Selection Category'] = c.selectionCategory || 'UR';
+    }
+
+    return {
+      ...baseRow,
       'Mobile Number': c.mobileNumber || c.mobile,
       'Board Name': c.boardName || 'CHSE, Odisha',
       'Stream': c.stream,
       'Major Subject': c.majorSubject || c.subject,
-      'Selection Round': c.roundType.replace(/_/g, ' ').toUpperCase(),
+      'Admission Phase': formatPhaseLabel(getRecordPhase(c)),
+      'Selection Round': formatRoundLabel(c.roundType),
       'Current Status': c.status,
       'Reporting Time': c.reportingTime || '10:00 AM - 01:00 PM',
       'Email Address': c.email,
@@ -427,6 +504,41 @@ export function exportCandidatesToExcel(
  * Downloads a sample Excel template featuring the exact 10 column headers requested.
  */
 export function downloadSampleTemplate(roundName: string = 'Selection_Round') {
+  const isSpotTemplate = /spot|waiting/i.test(roundName);
+  if (isSpotTemplate) {
+    const spotSampleData = [
+      {
+        'Barcode No': '26D497891',
+        'Applicant Name': 'KRITIKA DASH',
+        'Waiting Rank': 1,
+        'Mark(%)': 81.67,
+        'Social Category': 'OBC',
+        'Mobile Number': '9692314811',
+        'Board Name': 'CHSE, Odisha',
+        'Stream': 'Arts',
+        'Major Subject': 'B.A in Economics and data analytics (AEDP)',
+        'Status': 'Spot Eligible'
+      },
+      {
+        'Barcode No': '26D553951',
+        'Applicant Name': 'RITIK BEHERA',
+        'Waiting Rank': 2,
+        'Mark(%)': 77.00,
+        'Social Category': 'SEBC',
+        'Mobile Number': '8457073602',
+        'Board Name': 'CHSE, Odisha',
+        'Stream': 'Arts',
+        'Major Subject': 'B.A in Economics and data analytics (AEDP)',
+        'Status': 'Spot Eligible'
+      }
+    ];
+    const worksheet = XLSX.utils.json_to_sheet(spotSampleData);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Sample_Template');
+    XLSX.writeFile(workbook, `SAMS_Odisha_${roundName}_Template.xlsx`);
+    return;
+  }
+
   const sampleData = [
     {
       'Barcode No': '26D497891',

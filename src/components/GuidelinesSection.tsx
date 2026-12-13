@@ -56,7 +56,7 @@ export const GuidelinesSection: React.FC<GuidelinesSectionProps> = ({ onOpenTrac
           </div>
           <h3 className="text-base font-bold text-cobalt-950 font-outfit">Slide, Freeze, & Float</h3>
           <p className="text-xs text-cobalt-800 leading-relaxed">
-            If you wish to retain your allotted subject at Panchayat College, select <strong>Freeze</strong>. If you hope for a higher preference in Phase-II, choose <strong>Slide</strong>.
+            If you wish to retain your allotted subject at Panchayat College, select <strong>Freeze</strong>. If you hope for a higher preference in subsequent Selection Rounds (Phase I, II &amp; III), choose <strong>Slide</strong>.
           </p>
         </div>
 
@@ -76,7 +76,7 @@ export const GuidelinesSection: React.FC<GuidelinesSectionProps> = ({ onOpenTrac
           </div>
           <h3 className="text-base font-bold text-cobalt-950 font-outfit">Spot Round Prioritization</h3>
           <p className="text-xs text-cobalt-800 leading-relaxed">
-            Vacant seats after Phase-II are filled strictly in order of merit among physically reported applicants. No fresh CAF registration is needed for already registered candidates.
+            Vacant seats after Selection Rounds (Round I, II &amp; III across Phases I–III) are filled strictly in order of merit among physically reported Spot Reporting applicants. No fresh CAF registration is needed for already registered candidates.
           </p>
         </div>
       </div>

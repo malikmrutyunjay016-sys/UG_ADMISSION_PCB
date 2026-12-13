@@ -1,4 +1,9 @@
 import { MeritRecord, RoundType } from '../types/admission';
+import { isSpotRoundType } from './phaseRoundUtils';
+
+function isSpotCandidate(candidate: Partial<MeritRecord>): boolean {
+  return isSpotRoundType(candidate.roundType);
+}
 
 export interface TokenEntry {
   tokenNumber: number;
@@ -9,12 +14,19 @@ export interface TokenEntry {
   assignedAt: string;
 }
 
+export interface RetiredTokenEntry {
+  tokenNumber: number;
+  tokenDate: string;
+}
+
 const TOKEN_LEDGER_KEY = 'pcb_fixed_token_ledger_v2';
 const DAILY_MAX_KEY = 'pcb_daily_max_tokens_v2';
+const RETIRED_TOKENS_KEY = 'pcb_retired_daily_tokens_v2';
 
 // In-memory cache for ultra-fast lookup and consistency across re-renders
 let inMemoryLedger: { [key: string]: TokenEntry } = {};
 let inMemoryDailyMax: { [dateKey: string]: number } = {};
+let inMemoryRetiredTokens: RetiredTokenEntry[] = [];
 let isInitialized = false;
 
 function loadFromStorage() {
@@ -36,6 +48,18 @@ function loadFromStorage() {
   } catch (e) {
     console.warn('Failed to parse daily max tokens from storage:', e);
   }
+
+  try {
+    const rawRetired = localStorage.getItem(RETIRED_TOKENS_KEY);
+    if (rawRetired) {
+      const parsed = JSON.parse(rawRetired);
+      if (Array.isArray(parsed)) {
+        inMemoryRetiredTokens = parsed;
+      }
+    }
+  } catch (e) {
+    console.warn('Failed to parse retired daily tokens from storage:', e);
+  }
   isInitialized = true;
 }
 
@@ -43,8 +67,56 @@ function saveToStorage() {
   try {
     localStorage.setItem(TOKEN_LEDGER_KEY, JSON.stringify(inMemoryLedger));
     localStorage.setItem(DAILY_MAX_KEY, JSON.stringify(inMemoryDailyMax));
+    localStorage.setItem(RETIRED_TOKENS_KEY, JSON.stringify(inMemoryRetiredTokens));
   } catch (e) {
     console.warn('Failed to persist token ledger to storage:', e);
+  }
+}
+
+function registerRetiredToken(tokenNumber: number, tokenDate: string) {
+  if (!(typeof tokenNumber === 'number' && tokenNumber > 0 && tokenDate)) return;
+  const exists = inMemoryRetiredTokens.some(
+    (t) => t.tokenNumber === tokenNumber && t.tokenDate === tokenDate
+  );
+  if (!exists) {
+    inMemoryRetiredTokens.push({ tokenNumber, tokenDate });
+  }
+  inMemoryDailyMax[tokenDate] = Math.max(inMemoryDailyMax[tokenDate] || 0, tokenNumber);
+}
+
+function isTokenRetiredOnDate(
+  tokenNumber: number,
+  dateKey: string,
+  allRecords?: MeritRecord[]
+): boolean {
+  if (inMemoryRetiredTokens.some((t) => t.tokenDate === dateKey && t.tokenNumber === tokenNumber)) {
+    return true;
+  }
+  if (allRecords && allRecords.length > 0) {
+    for (const r of allRecords) {
+      if (
+        r.retiredDailyTokens?.some(
+          (rt) => rt.tokenDate === dateKey && rt.tokenNumber === tokenNumber
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function clearTokenLedger() {
+  inMemoryLedger = {};
+  inMemoryDailyMax = {};
+  inMemoryRetiredTokens = [];
+  isInitialized = true;
+  try {
+    localStorage.removeItem(TOKEN_LEDGER_KEY);
+    localStorage.removeItem(DAILY_MAX_KEY);
+    localStorage.removeItem(RETIRED_TOKENS_KEY);
+  } catch (e) {
+    console.warn('Failed to clear token ledger from storage:', e);
   }
 }
 
@@ -105,7 +177,11 @@ export function getRecordTimestamp(record: MeritRecord): number {
  * Looks up existing assigned token entry for a candidate from record or persistent ledger.
  */
 export function getAssignedTokenForCandidate(candidate: Partial<MeritRecord>): TokenEntry | null {
+  if (isSpotCandidate(candidate)) {
+    return null;
+  }
   loadFromStorage();
+  const spotRec = false;
   const bcKey = (candidate.barcodeNumber || '').trim().toUpperCase();
   const idKey = candidate.id || '';
 
@@ -120,44 +196,110 @@ export function getAssignedTokenForCandidate(candidate: Partial<MeritRecord>): T
       candidateName: candidate.applicantName || candidate.name,
       assignedAt: candidate.updatedAt || new Date().toISOString(),
     };
-    if (bcKey) inMemoryLedger[bcKey] = entry;
+    if (!spotRec && bcKey) inMemoryLedger[bcKey] = entry;
     if (idKey) inMemoryLedger[idKey] = entry;
     inMemoryDailyMax[dateKey] = Math.max(inMemoryDailyMax[dateKey] || 0, candidate.tokenNumber);
     saveToStorage();
     return entry;
   }
 
-  // Check ledger by barcode
-  if (bcKey && inMemoryLedger[bcKey]) {
-    return inMemoryLedger[bcKey];
-  }
-
-  // Check ledger by ID
+  // Check ledger by ID first (always exact, essential for spot duplicates)
   if (idKey && inMemoryLedger[idKey]) {
     return inMemoryLedger[idKey];
+  }
+
+  // Check ledger by barcode only for non-spot records
+  if (!spotRec && bcKey && inMemoryLedger[bcKey]) {
+    return inMemoryLedger[bcKey];
   }
 
   return null;
 }
 
 /**
- * Permanently assigns or retrieves the fixed daily token number for a candidate.
- * 
+ * Removes an assigned token from a candidate when reporting is undone and
+ * permanently retires that token number for that day so no student reuses it.
+ * If the student reports again later, assignPermanentDailyToken will issue a new token.
+ */
+export function releaseAndRetireTokenForCandidate(
+  candidate: Partial<MeritRecord>
+): RetiredTokenEntry | null {
+  loadFromStorage();
+  const spotRec = isSpotCandidate(candidate);
+  const bcKey = (candidate.barcodeNumber || '').trim().toUpperCase();
+  const idKey = candidate.id || '';
+
+  let removedToken =
+    typeof candidate.tokenNumber === 'number' && candidate.tokenNumber > 0
+      ? candidate.tokenNumber
+      : 0;
+  let removedDate = (candidate.tokenDate || '').trim();
+
+  const ledgerByBc = !spotRec && bcKey ? inMemoryLedger[bcKey] : undefined;
+  const ledgerById = idKey ? inMemoryLedger[idKey] : undefined;
+
+  if (!removedToken) {
+    if (ledgerById && ledgerById.tokenNumber > 0) {
+      removedToken = ledgerById.tokenNumber;
+      if (!removedDate) removedDate = ledgerById.tokenDate;
+    } else if (ledgerByBc && ledgerByBc.tokenNumber > 0) {
+      removedToken = ledgerByBc.tokenNumber;
+      if (!removedDate) removedDate = ledgerByBc.tokenDate;
+    }
+  }
+
+  if (!removedDate) {
+    removedDate = getStandardDateKey(candidate);
+  }
+
+  if (!spotRec && bcKey) delete inMemoryLedger[bcKey];
+  if (idKey) delete inMemoryLedger[idKey];
+
+  // Also purge any stray ledger keys referencing this candidate
+  Object.keys(inMemoryLedger).forEach((key) => {
+    const entry = inMemoryLedger[key];
+    const matchByBc = !spotRec && bcKey && entry.barcodeNumber === bcKey;
+    const matchById = idKey && entry.candidateId === idKey;
+    if (matchByBc || matchById) {
+      if (!removedToken && entry.tokenNumber > 0) {
+        removedToken = entry.tokenNumber;
+        if (!removedDate) removedDate = entry.tokenDate;
+      }
+      delete inMemoryLedger[key];
+    }
+  });
+
+  if (removedToken > 0 && removedDate) {
+    registerRetiredToken(removedToken, removedDate);
+    saveToStorage();
+    return { tokenNumber: removedToken, tokenDate: removedDate };
+  }
+
+  saveToStorage();
+  return null;
+}
+
+/**
+ * Assigns or retrieves the daily token number for a candidate.
+ *
  * Rules guaranteed:
- * 1. Once assigned, a candidate's token number NEVER changes under ANY circumstances.
- * 2. When any applicant is removed from the list, other applicants' token numbers NEVER shift or change.
+ * 1. Once assigned to an actively reported candidate, their token number stays fixed.
+ * 2. When reporting is undone, the token is removed and retired for that day (never reused).
  * 3. Daily token sequences start from 1 on each calendar day (YYYY-MM-DD).
  * 4. The maximum token counter for each day is strictly non-decreasing.
- * 5. If an applicant who was previously removed or undone reports again, their original token number is preserved.
+ * 5. If an undone applicant reports again, they receive a brand-new token number.
  */
 export function assignPermanentDailyToken(
   candidate: MeritRecord,
   allRecords?: MeritRecord[],
   targetDateKey?: string
 ): { tokenNumber: number; tokenDate: string } {
+  if (isSpotCandidate(candidate)) {
+    return { tokenNumber: 0, tokenDate: '' };
+  }
   loadFromStorage();
 
-  // 1. Check if candidate already has an assigned token in ledger or record
+  // 1. Check if candidate already has an active assigned token in ledger or record
   const existing = getAssignedTokenForCandidate(candidate);
   if (existing) {
     return {
@@ -169,29 +311,45 @@ export function assignPermanentDailyToken(
   // 2. Determine target date key (YYYY-MM-DD)
   const dateKey = targetDateKey || candidate.tokenDate || getStandardDateKey(candidate);
 
-  // 3. Find max token issued so far for that specific calendar day
+  // 3. Find max token issued or retired so far for that specific calendar day
   let maxToken = inMemoryDailyMax[dateKey] || 0;
 
-  // Also check all entries in ledger for that date
+  // Check all active entries in ledger for that date
   Object.values(inMemoryLedger).forEach((entry) => {
     if (entry.tokenDate === dateKey && entry.tokenNumber > maxToken) {
       maxToken = entry.tokenNumber;
     }
   });
 
-  // Also check all existing records passed
+  // Check all retired tokens in memory for that date
+  inMemoryRetiredTokens.forEach((rt) => {
+    if (rt.tokenDate === dateKey && rt.tokenNumber > maxToken) {
+      maxToken = rt.tokenNumber;
+    }
+  });
+
+  // Check all existing records passed (both active and retired tokens)
   if (allRecords && allRecords.length > 0) {
     allRecords.forEach((r) => {
       const rKey = r.tokenDate || getStandardDateKey(r);
       if (rKey === dateKey && typeof r.tokenNumber === 'number' && r.tokenNumber > maxToken) {
         maxToken = r.tokenNumber;
       }
+      r.retiredDailyTokens?.forEach((rt) => {
+        if (rt.tokenDate === dateKey && rt.tokenNumber > maxToken) {
+          maxToken = rt.tokenNumber;
+        }
+      });
     });
   }
 
-  const nextTokenNumber = maxToken + 1;
+  let nextTokenNumber = maxToken + 1;
+  while (isTokenRetiredOnDate(nextTokenNumber, dateKey, allRecords)) {
+    nextTokenNumber += 1;
+  }
   inMemoryDailyMax[dateKey] = nextTokenNumber;
 
+  const spotRec = isSpotCandidate(candidate);
   const bcKey = (candidate.barcodeNumber || '').trim().toUpperCase();
   const idKey = candidate.id;
 
@@ -204,7 +362,7 @@ export function assignPermanentDailyToken(
     assignedAt: new Date().toISOString(),
   };
 
-  if (bcKey) inMemoryLedger[bcKey] = newEntry;
+  if (!spotRec && bcKey) inMemoryLedger[bcKey] = newEntry;
   if (idKey) inMemoryLedger[idKey] = newEntry;
 
   saveToStorage();
@@ -234,6 +392,9 @@ export function getTokenForCandidate(
   candidate: MeritRecord,
   tokenMap?: Map<string, number>
 ): number {
+  if (isSpotCandidate(candidate)) {
+    return 0;
+  }
   // 1. Direct candidate tokenNumber property
   if (typeof candidate.tokenNumber === 'number' && candidate.tokenNumber > 0) {
     return candidate.tokenNumber;
@@ -244,7 +405,7 @@ export function getTokenForCandidate(
     const fromMapId = tokenMap.get(candidate.id);
     if (typeof fromMapId === 'number' && fromMapId > 0) return fromMapId;
 
-    if (candidate.barcodeNumber) {
+    if (!isSpotCandidate(candidate) && candidate.barcodeNumber) {
       const fromMapBc = tokenMap.get(candidate.barcodeNumber.trim().toUpperCase()) ?? tokenMap.get(candidate.barcodeNumber);
       if (typeof fromMapBc === 'number' && fromMapBc > 0) return fromMapBc;
     }
@@ -274,13 +435,53 @@ export function syncRecordsWithLedger(records: MeritRecord[]): MeritRecord[] {
   let changed = false;
 
   const synced = records.map((record) => {
+    // Sync any retired daily tokens from Firestore records into local storage
+    if (record.retiredDailyTokens && record.retiredDailyTokens.length > 0) {
+      record.retiredDailyTokens.forEach((rt) => {
+        const beforeCount = inMemoryRetiredTokens.length;
+        const prevMax = inMemoryDailyMax[rt.tokenDate] || 0;
+        registerRetiredToken(rt.tokenNumber, rt.tokenDate);
+        if (inMemoryRetiredTokens.length !== beforeCount || inMemoryDailyMax[rt.tokenDate] !== prevMax) {
+          changed = true;
+        }
+      });
+    }
+
+    const spotRec = isSpotCandidate(record);
+    const bcKey = (record.barcodeNumber || '').trim().toUpperCase();
+    const idKey = record.id;
+
+    // Spot Reporting & Waiting Lists do not use token numbers
+    if (spotRec) {
+      if (idKey && inMemoryLedger[idKey]) {
+        delete inMemoryLedger[idKey];
+        changed = true;
+      }
+      if (record.tokenNumber || record.tokenDate) {
+        return { ...record, tokenNumber: 0, tokenDate: '' };
+      }
+      return record;
+    }
+
+    // If tokenNumber was explicitly cleared (0) and candidate is not actively reported,
+    // purge any stale entry from local ledger instead of re-attaching an undone token
+    if (record.tokenNumber === 0 && !isMarkedReportedByOic(record)) {
+      if (!spotRec && bcKey && inMemoryLedger[bcKey]) {
+        delete inMemoryLedger[bcKey];
+        changed = true;
+      }
+      if (idKey && inMemoryLedger[idKey]) {
+        delete inMemoryLedger[idKey];
+        changed = true;
+      }
+      return record;
+    }
+
     // If record already has valid tokenNumber, ensure it's registered
     if (typeof record.tokenNumber === 'number' && record.tokenNumber > 0) {
-      const bcKey = (record.barcodeNumber || '').trim().toUpperCase();
-      const idKey = record.id;
       const dateKey = record.tokenDate || getStandardDateKey(record);
-      
-      if (!inMemoryLedger[bcKey] || !inMemoryLedger[idKey]) {
+
+      if ((!spotRec && !inMemoryLedger[bcKey]) || (idKey && !inMemoryLedger[idKey])) {
         const entry: TokenEntry = {
           tokenNumber: record.tokenNumber,
           tokenDate: dateKey,
@@ -289,7 +490,7 @@ export function syncRecordsWithLedger(records: MeritRecord[]): MeritRecord[] {
           candidateName: record.applicantName || record.name,
           assignedAt: record.updatedAt || new Date().toISOString(),
         };
-        if (bcKey) inMemoryLedger[bcKey] = entry;
+        if (!spotRec && bcKey) inMemoryLedger[bcKey] = entry;
         if (idKey) inMemoryLedger[idKey] = entry;
         inMemoryDailyMax[dateKey] = Math.max(inMemoryDailyMax[dateKey] || 0, record.tokenNumber);
         changed = true;
@@ -297,14 +498,16 @@ export function syncRecordsWithLedger(records: MeritRecord[]): MeritRecord[] {
       return record;
     }
 
-    // Otherwise check if ledger has a preserved token for this candidate
-    const existing = getAssignedTokenForCandidate(record);
-    if (existing && existing.tokenNumber > 0) {
-      return {
-        ...record,
-        tokenNumber: existing.tokenNumber,
-        tokenDate: existing.tokenDate,
-      };
+    // Otherwise check if ledger has an active token for this candidate
+    if (isMarkedReportedByOic(record)) {
+      const existing = getAssignedTokenForCandidate(record);
+      if (existing && existing.tokenNumber > 0) {
+        return {
+          ...record,
+          tokenNumber: existing.tokenNumber,
+          tokenDate: existing.tokenDate,
+        };
+      }
     }
 
     return record;
@@ -339,7 +542,7 @@ export function buildTokenMap(
     const token = getTokenForCandidate(cand);
     if (token > 0) {
       map.set(cand.id, token);
-      if (cand.barcodeNumber) {
+      if (!isSpotCandidate(cand) && cand.barcodeNumber) {
         map.set(cand.barcodeNumber.trim().toUpperCase(), token);
         map.set(cand.barcodeNumber, token);
       }

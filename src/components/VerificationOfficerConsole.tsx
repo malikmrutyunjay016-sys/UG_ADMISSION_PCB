@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { MeritRecord } from '../types/admission';
 import { exportCandidatesToExcel } from '../utils/excelParser';
 import { isMarkedReportedByOic } from '../utils/tokenManager';
+import { syncRecordMilestones } from '../utils/milestoneManager';
 import { AdminSession } from './AdminLoginModal';
 import {
   Search,
@@ -241,15 +242,18 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
       ? `${selectedErrorReason}. Remarks: ${errorCustomNotes.trim()}`
       : selectedErrorReason;
 
-    const updated: MeritRecord = {
-      ...reportingErrorCandidate,
-      status: 'Rejected',
-      notes: `ERROR REPORTED by ${officerDesc} on ${now.toLocaleDateString('en-IN')} at ${now.toLocaleTimeString('en-IN', {
-        hour: '2-digit',
-        minute: '2-digit',
-      })}. Deficiency: ${fullReason}`,
-      updatedAt: now.toISOString(),
-    };
+    const updated = syncRecordMilestones(
+      {
+        ...reportingErrorCandidate,
+        status: 'Rejected',
+        notes: `ERROR REPORTED by ${officerDesc} on ${now.toLocaleDateString('en-IN')} at ${now.toLocaleTimeString('en-IN', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })}. Deficiency: ${fullReason}`,
+        updatedAt: now.toISOString(),
+      },
+      reportingErrorCandidate
+    );
 
     try {
       await onUpdateRecord(updated);
@@ -286,15 +290,18 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
       ? `${selectedDenyReason}. Remarks: ${denyCustomRemarks.trim()}`
       : selectedDenyReason;
 
-    const updated: MeritRecord = {
-      ...denyingAdmissionCandidate,
-      status: 'Rejected',
-      notes: `ADMISSION DENIED by ${officerDesc} on ${now.toLocaleDateString('en-IN')} at ${now.toLocaleTimeString('en-IN', {
-        hour: '2-digit',
-        minute: '2-digit',
-      })}. Reason: ${fullReason}`,
-      updatedAt: now.toISOString(),
-    };
+    const updated = syncRecordMilestones(
+      {
+        ...denyingAdmissionCandidate,
+        status: 'Rejected',
+        notes: `ADMISSION DENIED by ${officerDesc} on ${now.toLocaleDateString('en-IN')} at ${now.toLocaleTimeString('en-IN', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })}. Reason: ${fullReason}`,
+        updatedAt: now.toISOString(),
+      },
+      denyingAdmissionCandidate
+    );
 
     try {
       await onUpdateRecord(updated);
@@ -322,15 +329,18 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
     const now = new Date();
     const officerDesc = adminSession ? `${adminSession.name} (${adminSession.desk || 'Verification Desk'})` : 'Verifying Officer';
 
-    const updated: MeritRecord = {
-      ...candidate,
-      status: 'Reported & Verified',
-      notes: `Documents verified & approved by ${officerDesc} on ${now.toLocaleDateString('en-IN')} at ${now.toLocaleTimeString(
-        'en-IN',
-        { hour: '2-digit', minute: '2-digit' }
-      )}. Eligibility confirmed.`,
-      updatedAt: now.toISOString(),
-    };
+    const updated = syncRecordMilestones(
+      {
+        ...candidate,
+        status: 'Reported & Verified',
+        notes: `Documents verified & approved by ${officerDesc} on ${now.toLocaleDateString('en-IN')} at ${now.toLocaleTimeString(
+          'en-IN',
+          { hour: '2-digit', minute: '2-digit' }
+        )}. Eligibility confirmed.`,
+        updatedAt: now.toISOString(),
+      },
+      candidate
+    );
 
     try {
       await onUpdateRecord(updated);
@@ -350,12 +360,15 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
     setIsSubmitting(true);
     const now = new Date();
     const officerDesc = adminSession ? `${adminSession.name}` : 'Verifying Officer';
-    const updated: MeritRecord = {
-      ...candidate,
-      status: 'Reported',
-      notes: `Verification reset to Reported queue by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`,
-      updatedAt: now.toISOString(),
-    };
+    const updated = syncRecordMilestones(
+      {
+        ...candidate,
+        status: 'Reported',
+        notes: `Verification reset to Reported queue by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`,
+        updatedAt: now.toISOString(),
+      },
+      candidate
+    );
     try {
       await onUpdateRecord(updated);
       setNotification({
