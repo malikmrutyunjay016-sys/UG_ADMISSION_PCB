@@ -15,12 +15,17 @@ import {
   deleteDoc, 
   doc, 
   getDocs,
+  query,
+  orderBy,
+  limit,
 } from './firebase';
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
-import { MeritRecord, VacancySeat, DocumentItem } from './types/admission';
+import { MeritRecord, VacancySeat, DocumentItem, AdmissionNotice } from './types/admission';
 import { INITIAL_MERIT_RECORDS, VACANCY_DATA } from './data/seedData';
 import { syncRecordsWithLedger, isMarkedReportedByOic } from './utils/tokenManager';
+import { saveNoticeFile, deleteNoticeFile } from './utils/noticeFiles';
 import { Navbar, NavTab } from './components/Navbar';
+import { AdmissionNoticesModal } from './components/AdmissionNoticesModal';
 import { HeroSection } from './components/HeroSection';
 import { SelectionRoundsView } from './components/SelectionRoundsView';
 import { SpotWaitingRoundsView } from './components/SpotWaitingRoundsView';
@@ -44,10 +49,13 @@ export default function App() {
   // Navigation: All sections including OIC and Admin are top-level pages
   const [activeTab, setActiveTab] = useState<NavTab>('home');
 
-  // Modals state (student tracker only)
+  // Modals state (student tracker & admission notices)
   const [isTrackerOpen, setIsTrackerOpen] = useState(false);
   const [trackerQuery, setTrackerQuery] = useState('');
   const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(false);
+  const [isNoticesModalOpen, setIsNoticesModalOpen] = useState(false);
+  const [noticeModalInitialId, setNoticeModalInitialId] = useState<string | null>(null);
+  const [noticeModalUploadMode, setNoticeModalUploadMode] = useState(false);
 
   // Admin session state from local ID/Password authentication
   const [adminSession, setAdminSession] = useState<AdminSession | null>(() => {
@@ -75,6 +83,20 @@ export default function App() {
     return syncRecordsWithLedger(INITIAL_MERIT_RECORDS);
   });
   const [vacancies] = useState<VacancySeat[]>(VACANCY_DATA);
+
+  // Admission Notices (synced with Firestore + localStorage fallback)
+  const [admissionNotices, setAdmissionNotices] = useState<AdmissionNotice[]>(() => {
+    try {
+      const saved = localStorage.getItem('pcb_admission_notices');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
 
   // Auth observer
   useEffect(() => {
@@ -204,6 +226,15 @@ export default function App() {
               // ignore
             }
           } else {
+            // Check if user explicitly cleared the database
+            try {
+              if (localStorage.getItem('pcb_db_cleared') === 'true') {
+                setMeritRecords([]);
+                return;
+              }
+            } catch {
+              // ignore
+            }
             // If cloud database is empty, check localStorage first before falling back
             try {
               const saved = localStorage.getItem('pcb_merit_records');
@@ -250,6 +281,38 @@ export default function App() {
     }
   }, []);
 
+  // Firestore sync for admission_notices (bounded to 50 recent notices)
+  useEffect(() => {
+    try {
+      const noticesQuery = query(
+        collection(db, 'admission_notices'),
+        orderBy('createdAt', 'desc'),
+        limit(50)
+      );
+      const unsubscribe = onSnapshot(
+        noticesQuery,
+        (snapshot) => {
+          const loaded = snapshot.docs.map((d) => ({
+            ...(d.data() as AdmissionNotice),
+            id: d.id,
+          }));
+          setAdmissionNotices(loaded);
+          try {
+            localStorage.setItem('pcb_admission_notices', JSON.stringify(loaded));
+          } catch {
+            // ignore
+          }
+        },
+        (error) => {
+          console.warn('Admission notices listener notice:', error.message);
+        }
+      );
+      return () => unsubscribe();
+    } catch (err) {
+      console.warn('Failed to attach notices listener:', err);
+    }
+  }, []);
+
   // Admin: Add or import records from Excel with guaranteed deduplication
   const handleAddRecords = async (newRecords: MeritRecord[], replaceExisting = false) => {
     if (!newRecords || newRecords.length === 0) return;
@@ -283,6 +346,7 @@ export default function App() {
     );
     setMeritRecords(updated);
     try {
+      localStorage.removeItem('pcb_db_cleared');
       localStorage.setItem('pcb_merit_records', JSON.stringify(updated));
     } catch (e) {
       console.warn('LocalStorage error:', e);
@@ -432,12 +496,31 @@ export default function App() {
   const handleResetSeedData = async () => {
     setMeritRecords(INITIAL_MERIT_RECORDS);
     try {
+      localStorage.removeItem('pcb_db_cleared');
+      localStorage.setItem('pcb_merit_records', JSON.stringify(INITIAL_MERIT_RECORDS));
       for (const rec of INITIAL_MERIT_RECORDS) {
         const docRef = doc(db, 'merit_records', rec.barcodeNumber);
         await setDoc(docRef, rec);
       }
     } catch (error) {
       console.warn('Seed reset note:', error);
+    }
+  };
+
+  // Clear all student database
+  const handleClearDatabase = async () => {
+    if (!window.confirm('Are you sure you want to clear ALL student records from the database? This action cannot be undone.')) {
+      return;
+    }
+    setMeritRecords([]);
+    try {
+      localStorage.removeItem('pcb_merit_records');
+      localStorage.setItem('pcb_db_cleared', 'true');
+      const snap = await getDocs(collection(db, 'merit_records'));
+      const deletePromises = snap.docs.map((d) => deleteDoc(doc(db, 'merit_records', d.id)));
+      await Promise.all(deletePromises);
+    } catch (error) {
+      console.warn('Clear database warning:', error);
     }
   };
 
@@ -464,15 +547,104 @@ export default function App() {
     }
   };
 
-  const handleOpenTrackerWithQuery = (query: string) => {
-    setTrackerQuery(query);
+  const handleAddNotice = async (
+    noticeInput: Omit<AdmissionNotice, 'id' | 'createdAt' | 'updatedAt'>,
+    file?: File | null
+  ) => {
+    const nowIso = new Date().toISOString();
+    const id = `notice_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const newNotice: AdmissionNotice = {
+      id,
+      title: noticeInput.title,
+      category: noticeInput.category,
+      description: noticeInput.description,
+      noticeDate: noticeInput.noticeDate,
+      isPinned: noticeInput.isPinned,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      ...(noticeInput.postedBy ? { postedBy: noticeInput.postedBy } : {}),
+      ...(noticeInput.attachmentName ? { attachmentName: noticeInput.attachmentName } : {}),
+      ...(noticeInput.attachmentType ? { attachmentType: noticeInput.attachmentType } : {}),
+      ...(typeof noticeInput.attachmentSize === 'number' ? { attachmentSize: noticeInput.attachmentSize } : {}),
+      ...(noticeInput.attachmentUrl ? { attachmentUrl: noticeInput.attachmentUrl } : {}),
+    };
+
+    if (file) {
+      await saveNoticeFile(id, file);
+    }
+
+    setAdmissionNotices((prev) => {
+      const next = [newNotice, ...prev];
+      try {
+        localStorage.setItem('pcb_admission_notices', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+
+    try {
+      await setDoc(doc(db, 'admission_notices', id), newNotice);
+    } catch (err) {
+      console.warn('Firestore add notice warning:', err);
+    }
+  };
+
+  const handleDeleteNotice = async (id: string) => {
+    setAdmissionNotices((prev) => {
+      const next = prev.filter((n) => n.id !== id);
+      try {
+        localStorage.setItem('pcb_admission_notices', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    await deleteNoticeFile(id);
+    try {
+      await deleteDoc(doc(db, 'admission_notices', id));
+    } catch (err) {
+      console.warn('Firestore delete notice warning:', err);
+    }
+  };
+
+  const handleTogglePinNotice = async (notice: AdmissionNotice) => {
+    const updatedNotice: AdmissionNotice = {
+      ...notice,
+      isPinned: !notice.isPinned,
+      updatedAt: new Date().toISOString(),
+    };
+    setAdmissionNotices((prev) => {
+      const next = prev.map((n) => (n.id === notice.id ? updatedNotice : n));
+      try {
+        localStorage.setItem('pcb_admission_notices', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    try {
+      await setDoc(doc(db, 'admission_notices', notice.id), updatedNotice, { merge: true });
+    } catch (err) {
+      console.warn('Firestore update notice warning:', err);
+    }
+  };
+
+  const handleOpenNotices = (noticeId?: string | null, openUpload = false) => {
+    setNoticeModalInitialId(noticeId || null);
+    setNoticeModalUploadMode(openUpload);
+    setIsNoticesModalOpen(true);
+  };
+
+  const handleOpenTrackerWithQuery = (queryStr: string) => {
+    setTrackerQuery(queryStr);
     setIsTrackerOpen(true);
   };
 
   return (
-    <div className="min-h-screen bg-[#070b0e] text-slate-100 flex flex-col font-sans selection:bg-cyan-500/30 selection:text-cyan-200">
+    <div className="min-h-screen bg-gradient-to-br from-cobalt-900 via-cobalt-700 to-cobalt-800 text-cobalt-950 flex flex-col font-sans selection:bg-acid-400 selection:text-cobalt-950">
       
-      {/* Top Navbar adhering to 3-zone contract with all pages in menu */}
+      {/* Top Navbar with attached Admission Menu at top-left and live Admission Notices strip */}
       <Navbar
         currentUser={currentUser}
         isAdmin={isAdmin}
@@ -491,13 +663,15 @@ export default function App() {
         onOpenVerification={() => setActiveTab('verification')}
         onOpenOicRollNo={() => setActiveTab('rollno')}
         onAdminLogout={handleAdminLogout}
+        notices={admissionNotices}
+        onOpenNotices={handleOpenNotices}
       />
 
       <main className="flex-1">
         {/* Home Page: Contains Hero and the SAMS Excel Sheet Ingestion Component */}
         {activeTab === 'home' && (
           <div className="space-y-12">
-            {/* Cinematic Hero Section Inspired by Reference Image */}
+            {/* Cinematic Hero Section */}
             <HeroSection
               onSearchBarcode={handleOpenTrackerWithQuery}
               onSelectTab={(tab) => setActiveTab(tab as NavTab)}
@@ -523,13 +697,13 @@ export default function App() {
           </div>
         )}
 
-        {/* Selection Rounds View (Phase-I & Phase-II) - Free of Upload Components */}
+        {/* Selection Rounds View (Phase-I & Phase-II) */}
         {activeTab === 'selection' && (
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fadeIn space-y-6">
-            <div className="flex items-center justify-between border-b border-cyan-950/40 pb-3">
+            <div className="flex items-center justify-between border-b border-cobalt-500/40 pb-3">
               <button
                 onClick={() => setActiveTab('home')}
-                className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1 font-mono transition-colors cursor-pointer"
+                className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-snow-50 to-snow-200 hover:from-acid-300 hover:to-acid-400 active:from-acid-400 active:to-acid-500 text-cobalt-900 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
               >
                 ← Back to Home
               </button>
@@ -542,13 +716,13 @@ export default function App() {
           </div>
         )}
 
-        {/* Spot & Waiting Round View - Free of Upload Components */}
+        {/* Spot & Waiting Round View */}
         {activeTab === 'spot' && (
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fadeIn space-y-6">
-            <div className="flex items-center justify-between border-b border-teal-950/40 pb-3">
+            <div className="flex items-center justify-between border-b border-cobalt-500/40 pb-3">
               <button
                 onClick={() => setActiveTab('home')}
-                className="text-xs text-teal-400 hover:text-teal-300 flex items-center gap-1 font-mono transition-colors cursor-pointer"
+                className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-snow-50 to-snow-200 hover:from-acid-300 hover:to-acid-400 active:from-acid-400 active:to-acid-500 text-cobalt-900 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
               >
                 ← Back to Home
               </button>
@@ -578,13 +752,13 @@ export default function App() {
             />
           ) : (
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fadeIn">
-              <div className="max-w-md mx-auto bg-[#0b1016] border border-amber-500/30 rounded-2xl p-6 text-center shadow-xl space-y-4 mb-6">
-                <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 mx-auto">
+              <div className="max-w-md mx-auto bg-gradient-to-b from-snow-50 to-snow-200 border border-cobalt-200 rounded-2xl p-6 text-center shadow-lg space-y-4 mb-6">
+                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cobalt-700 to-cobalt-600 flex items-center justify-center text-acid-400 mx-auto shadow-sm">
                   <ShieldAlert className="w-6 h-6" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-white font-outfit">Verification Officer Console Restricted</h3>
-                  <p className="text-xs text-slate-400 mt-2 leading-relaxed">
+                  <h3 className="text-base font-bold text-cobalt-950 font-outfit">Verification Officer Console Restricted</h3>
+                  <p className="text-xs text-cobalt-800 mt-2 leading-relaxed">
                     Only authorized Verifying Officers and Central Administrators have permission to view or edit this section. Please sign in below with your Verifying Officer credentials.
                   </p>
                 </div>
@@ -597,7 +771,7 @@ export default function App() {
           )
         )}
 
-        {/* OIC Roll Number Console (Page View) - Only admin / oic roll number can view/edit */}
+        {/* OIC Roll Number Console (Page View) */}
         {activeTab === 'rollno' && (
           canAccessOicRollNo ? (
             <OicRollNumberConsole
@@ -613,13 +787,13 @@ export default function App() {
             />
           ) : (
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fadeIn">
-              <div className="max-w-md mx-auto bg-[#0b1016] border border-teal-500/30 rounded-2xl p-6 text-center shadow-xl space-y-4 mb-6">
-                <div className="w-12 h-12 rounded-xl bg-teal-500/10 border border-teal-500/30 flex items-center justify-center text-teal-400 mx-auto">
+              <div className="max-w-md mx-auto bg-gradient-to-b from-snow-50 to-snow-200 border border-cobalt-200 rounded-2xl p-6 text-center shadow-lg space-y-4 mb-6">
+                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cobalt-700 to-cobalt-600 flex items-center justify-center text-acid-400 mx-auto shadow-sm">
                   <ShieldAlert className="w-6 h-6" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-white font-outfit">OIC Roll Number Console Restricted</h3>
-                  <p className="text-xs text-slate-400 mt-2 leading-relaxed">
+                  <h3 className="text-base font-bold text-cobalt-950 font-outfit">OIC Roll Number Console Restricted</h3>
+                  <p className="text-xs text-cobalt-800 mt-2 leading-relaxed">
                     Only authorized OIC Roll Number officers and Central Administrators have permission to view or edit this section. When an applicant is verified in the Verification Officer Console, his/her data is transferred to this section. Please sign in below with your OIC Roll Number credentials.
                   </p>
                 </div>
@@ -659,30 +833,30 @@ export default function App() {
             {!isAdmin ? (
               <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
                 {adminSession ? (
-                  <div className="max-w-md mx-auto bg-[#0b1016] border border-amber-500/30 rounded-2xl p-6 text-center shadow-xl space-y-4 animate-fadeIn">
-                    <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 mx-auto">
+                  <div className="max-w-md mx-auto bg-gradient-to-b from-snow-50 to-snow-200 border border-cobalt-200 rounded-2xl p-6 text-center shadow-lg space-y-4 animate-fadeIn">
+                    <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cobalt-700 to-cobalt-600 flex items-center justify-center text-acid-400 mx-auto shadow-sm">
                       <ShieldAlert className="w-6 h-6" />
                     </div>
                     <div>
-                      <h3 className="text-base font-bold text-white font-outfit">Admin Console Restricted</h3>
-                      <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-                        Only administrators have access to view and manage the Central Admin Console. You are currently logged in as <span className="text-cyan-400 font-mono font-semibold">{adminSession.name || adminSession.adminId}</span> ({adminSession.role}).
+                      <h3 className="text-base font-bold text-cobalt-950 font-outfit">Admin Console Restricted</h3>
+                      <p className="text-xs text-cobalt-800 mt-2 leading-relaxed">
+                        Only administrators have access to view and manage the Central Admin Console. You are currently logged in as <span className="text-cobalt-950 font-mono font-semibold">{adminSession.name || adminSession.adminId}</span> ({adminSession.role}).
                       </p>
                     </div>
                     <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-2">
                       {canAccessOicReporting && (
                         <button
                           onClick={() => setActiveTab('oic')}
-                          className="px-4 py-2 bg-gradient-to-r from-cyan-500 to-teal-500 hover:from-cyan-400 hover:to-teal-400 text-slate-950 font-bold rounded-xl text-xs transition-all shadow-md cursor-pointer"
+                          className="px-4 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-xl text-xs transition-all cursor-pointer shadow-sm"
                         >
                           Go to OIC Reporting Console
                         </button>
                       )}
                       <button
                         onClick={() => setActiveTab('home')}
-                        className="px-4 py-2 bg-[#070b0e] hover:bg-slate-800 border border-slate-700 text-slate-300 font-medium rounded-xl text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                        className="px-4 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-white font-semibold rounded-xl text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                       >
-                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <ArrowLeft className="w-3.5 h-3.5 text-white" />
                         <span>Return to Home</span>
                       </button>
                     </div>
@@ -709,6 +883,11 @@ export default function App() {
                 onDeleteRecord={handleDeleteRecord}
                 onResetSeedData={handleResetSeedData}
                 onCleanDuplicates={handleCleanDuplicates}
+                onClearDatabase={handleClearDatabase}
+                notices={admissionNotices}
+                onAddNotice={handleAddNotice}
+                onDeleteNotice={handleDeleteNotice}
+                onTogglePinNotice={handleTogglePinNotice}
               />
             )}
           </div>
@@ -717,10 +896,10 @@ export default function App() {
         {/* Admission Guidelines View */}
         {activeTab === 'guide' && (
           <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fadeIn space-y-6">
-            <div className="flex items-center justify-between border-b border-cyan-950/40 pb-3">
+            <div className="flex items-center justify-between border-b border-cobalt-500/40 pb-3">
               <button
                 onClick={() => setActiveTab('home')}
-                className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1 font-mono transition-colors cursor-pointer"
+                className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-snow-50 to-snow-200 hover:from-acid-300 hover:to-acid-400 active:from-acid-400 active:to-acid-500 text-cobalt-900 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
               >
                 ← Back to Home
               </button>
@@ -735,6 +914,20 @@ export default function App() {
         isOpen={isAdminLoginOpen}
         onClose={() => setIsAdminLoginOpen(false)}
         onLoginSuccess={handleAdminLoginSuccess}
+      />
+
+      {/* Admission Notices Viewer & Upload Modal */}
+      <AdmissionNoticesModal
+        isOpen={isNoticesModalOpen}
+        onClose={() => setIsNoticesModalOpen(false)}
+        notices={admissionNotices}
+        initialNoticeId={noticeModalInitialId}
+        initialShowUploadForm={noticeModalUploadMode}
+        isAdmin={isAdmin}
+        postedByName={adminSession?.name || currentUser?.displayName || 'Admission Committee Admin'}
+        onAddNotice={handleAddNotice}
+        onDeleteNotice={handleDeleteNotice}
+        onTogglePinNotice={handleTogglePinNotice}
       />
 
       {/* Student Application Status Tracker & Document Upload Center */}

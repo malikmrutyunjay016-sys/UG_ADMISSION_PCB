@@ -35,6 +35,28 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isValidNotice(data) {
+      return data.keys().hasAll(['id', 'title', 'category', 'description', 'noticeDate', 'isPinned', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'title', 'category', 'description', 'noticeDate',
+          'attachmentName', 'attachmentType', 'attachmentSize', 'attachmentUrl',
+          'postedBy', 'isPinned', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.category is string && data.category in ['Selection Round', 'Spot Round', 'Verification', 'Roll Allotment', 'General', 'Urgent']
+        && data.description is string && data.description.size() <= 2000
+        && data.noticeDate is string && data.noticeDate.size() <= 32
+        && data.isPinned is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('postedBy' in data) || (data.postedBy is string && data.postedBy.size() <= 128))
+        && (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 256))
+        && (!('attachmentType' in data) || (data.attachmentType is string && data.attachmentType.size() <= 128))
+        && (!('attachmentSize' in data) || (data.attachmentSize is number && data.attachmentSize >= 0 && data.attachmentSize <= 26214400))
+        && (!('attachmentUrl' in data) || (data.attachmentUrl is string && data.attachmentUrl.size() <= 500));
+    }
+
     // Admins registry
     match /admins/{adminId} {
       allow read: if isAdmin();
@@ -45,6 +67,14 @@ service cloud.firestore {
     match /merit_records/{recordId} {
       // Public admission merit lists are publicly searchable; admin and OIC staff can ingest, reflect, and update records
       allow read, write: if true;
+    }
+
+    // Admission activity notices uploaded by Admin
+    match /admission_notices/{noticeId} {
+      allow get: if isValidId(noticeId);
+      allow list: if true;
+      allow create, update: if isValidId(noticeId) && isValidNotice(incoming());
+      allow delete: if isValidId(noticeId);
     }
 
     // Student Applications & Document Uploads

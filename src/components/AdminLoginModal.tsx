@@ -1,12 +1,11 @@
 import React, { useState } from 'react';
-import { X, Shield, Lock, User, Eye, EyeOff, CheckCircle2, AlertCircle, Sparkles, UserCheck } from 'lucide-react';
+import { X, Shield, Lock, User, Eye, EyeOff, CheckCircle2, AlertCircle, Sparkles } from 'lucide-react';
 import { signInWithGoogle } from '../firebase';
-import { 
-  OfficerRole, 
-  OfficerCredential, 
-  SUPER_ADMIN_CREDENTIAL, 
-  getStoredOfficerCredentials, 
-  verifyOfficerLogin 
+import {
+  OfficerRole,
+  SUPER_ADMIN_CREDENTIAL,
+  getStoredOfficerCredentials,
+  verifyOfficerLogin,
 } from '../utils/authCredentials';
 
 export interface AdminSession {
@@ -36,8 +35,6 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-
-  // Quick Account Picker
   const [selectedQuickAccount, setSelectedQuickAccount] = useState<string>('super_admin');
 
   if (!isOpen) return null;
@@ -77,7 +74,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         };
         try {
           localStorage.setItem('pcb_admin_session', JSON.stringify(session));
-        } catch (e) {
+        } catch {
           // ignore
         }
         setIsLoading(false);
@@ -112,86 +109,82 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 animate-fadeIn">
-      <div className="bg-[#0b1016] border border-cyan-800/60 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden">
-        
-        {/* Header */}
-        <div className="p-5 border-b border-cyan-950/50 flex items-center justify-between bg-[#070b0e]">
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-cobalt-950/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
+      <div className="bg-gradient-to-b from-snow-50 to-snow-100 border border-cobalt-200 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden my-auto">
+        {/* Header (Cobalt Blue Gradient) */}
+        <div className="p-5 border-b border-cobalt-700 flex items-center justify-between bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 text-snow-50">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-acid-400 to-acid-500 border border-acid-300 flex items-center justify-center text-cobalt-950 shadow-sm">
               <Shield className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white font-outfit">
+              <h2 className="text-base font-bold text-snow-50 font-outfit">
                 Admission Committee & OIC Sign In
               </h2>
-              <p className="text-[11px] text-slate-400">
-                Panchayat College, Bargarh · Official Staff Portal
+              <p className="text-[11px] text-cobalt-100">
+                Panchayat College, Baragada · Official Staff Portal
               </p>
             </div>
           </div>
 
           <button
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800/80 transition-colors"
+            className="p-1.5 bg-cobalt-900/70 hover:bg-cobalt-900 border border-cobalt-400/40 text-snow-50 rounded-lg transition-colors cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4 text-snow-50" />
           </button>
         </div>
 
-        {/* Content Body */}
+        {/* Content Body (Snow White) */}
         <div className="p-6 space-y-5">
-
-          {/* Quick Account Selector for Super Admin, Verifying Officers, and OIC Sets */}
-          <div className="bg-[#070b0e] border border-cyan-900/50 rounded-xl p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+          {/* Quick Account Selector */}
+          <div className="bg-snow-200 border border-cobalt-200 rounded-xl p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[11px] font-bold text-cobalt-950 uppercase tracking-wider flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-cobalt-600" />
                 <span>Select Login Set (2 Verifying Officers + 4 OIC Sets)</span>
               </span>
-              <span className="text-[10px] text-slate-400 font-mono">1-Click Auto-Fill</span>
+              <span className="text-[10px] text-cobalt-950 bg-acid-400 px-2 py-0.5 rounded font-mono font-bold">
+                1-Click Auto-Fill
+              </span>
             </div>
 
             {/* Verifying Officer Section */}
             <div className="space-y-1">
-              <span className="text-[10px] font-semibold text-amber-400 uppercase tracking-wider block">
+              <span className="text-[10px] font-bold text-cobalt-700 uppercase tracking-wider block">
                 Verifying Officers (For Verification Console)
               </span>
               <div className="grid grid-cols-2 gap-2 text-xs">
-                {/* VO Set 1 */}
                 <button
                   type="button"
                   onClick={() => handleQuickSelect('vo_desk_1')}
                   className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
                     selectedQuickAccount === 'vo_desk_1'
-                      ? 'bg-amber-950/80 border-amber-400 text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.2)]'
-                      : 'bg-[#05080b] border-slate-800 text-slate-400 hover:text-slate-200'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
+                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
                   }`}
                 >
-                  <div className="font-semibold text-white text-[11px] flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                    <span>VO Set 1 (Science & Comm)</span>
+                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'vo_desk_1' ? 'text-cobalt-950' : 'text-snow-50'}`}>
+                    VO Set 1 (Science & Comm)
                   </div>
-                  <div className="text-[10px] text-amber-300/80 font-mono mt-0.5 truncate">
+                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'vo_desk_1' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
                     vo.desk1 (Pass: Verify@2026A)
                   </div>
                 </button>
 
-                {/* VO Set 2 */}
                 <button
                   type="button"
                   onClick={() => handleQuickSelect('vo_desk_2')}
                   className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
                     selectedQuickAccount === 'vo_desk_2'
-                      ? 'bg-amber-950/80 border-amber-400 text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.2)]'
-                      : 'bg-[#05080b] border-slate-800 text-slate-400 hover:text-slate-200'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
+                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
                   }`}
                 >
-                  <div className="font-semibold text-white text-[11px] flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                    <span>VO Set 2 (Arts & Social)</span>
+                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'vo_desk_2' ? 'text-cobalt-950' : 'text-snow-50'}`}>
+                    VO Set 2 (Arts & Social)
                   </div>
-                  <div className="text-[10px] text-amber-300/80 font-mono mt-0.5 truncate">
+                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'vo_desk_2' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
                     vo.desk2 (Pass: Verify@2026B)
                   </div>
                 </button>
@@ -200,44 +193,40 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
             {/* OIC Roll Number Section */}
             <div className="space-y-1 pt-1">
-              <span className="text-[10px] font-semibold text-emerald-400 uppercase tracking-wider block">
+              <span className="text-[10px] font-bold text-cobalt-700 uppercase tracking-wider block">
                 OIC Roll Number Desks
               </span>
               <div className="grid grid-cols-2 gap-2 text-xs">
-                {/* OIC Roll No Set 1 */}
                 <button
                   type="button"
                   onClick={() => handleQuickSelect('oic_roll_1')}
                   className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
                     selectedQuickAccount === 'oic_roll_1'
-                      ? 'bg-emerald-950/80 border-emerald-400 text-emerald-200 shadow-[0_0_10px_rgba(16,185,129,0.2)]'
-                      : 'bg-[#05080b] border-slate-800 text-slate-400 hover:text-slate-200'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
+                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
                   }`}
                 >
-                  <div className="font-semibold text-white text-[11px] flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                    <span>OIC Roll No 1 (Science)</span>
+                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'oic_roll_1' ? 'text-cobalt-950' : 'text-snow-50'}`}>
+                    OIC Roll No 1 (Science)
                   </div>
-                  <div className="text-[10px] text-emerald-300/80 font-mono mt-0.5 truncate">
+                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_roll_1' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
                     oic.rollno1 (RollNo@2026A)
                   </div>
                 </button>
 
-                {/* OIC Roll No Set 2 */}
                 <button
                   type="button"
                   onClick={() => handleQuickSelect('oic_roll_2')}
                   className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
                     selectedQuickAccount === 'oic_roll_2'
-                      ? 'bg-emerald-950/80 border-emerald-400 text-emerald-200 shadow-[0_0_10px_rgba(16,185,129,0.2)]'
-                      : 'bg-[#05080b] border-slate-800 text-slate-400 hover:text-slate-200'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
+                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
                   }`}
                 >
-                  <div className="font-semibold text-white text-[11px] flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                    <span>OIC Roll No 2 (Arts/Comm)</span>
+                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'oic_roll_2' ? 'text-cobalt-950' : 'text-snow-50'}`}>
+                    OIC Roll No 2 (Arts/Comm)
                   </div>
-                  <div className="text-[10px] text-emerald-300/80 font-mono mt-0.5 truncate">
+                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_roll_2' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
                     oic.rollno2 (RollNo@2026B)
                   </div>
                 </button>
@@ -246,44 +235,40 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
             {/* OIC Reporting Section */}
             <div className="space-y-1 pt-1">
-              <span className="text-[10px] font-semibold text-cyan-400 uppercase tracking-wider block">
+              <span className="text-[10px] font-bold text-cobalt-700 uppercase tracking-wider block">
                 OIC Reporting Desks
               </span>
               <div className="grid grid-cols-2 gap-2 text-xs">
-                {/* OIC Reporting Set 1 */}
                 <button
                   type="button"
                   onClick={() => handleQuickSelect('oic_rep_1')}
                   className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
                     selectedQuickAccount === 'oic_rep_1'
-                      ? 'bg-cyan-950 border-cyan-400 text-cyan-200 shadow-[0_0_10px_rgba(6,182,212,0.2)]'
-                      : 'bg-[#05080b] border-slate-800 text-slate-400 hover:text-slate-200'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
+                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
                   }`}
                 >
-                  <div className="font-semibold text-white text-[11px] flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
-                    <span>Set 1: OIC Reporting (Desk 1)</span>
+                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'oic_rep_1' ? 'text-cobalt-950' : 'text-snow-50'}`}>
+                    Set 1: OIC Reporting (Desk 1)
                   </div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5 truncate">
+                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_rep_1' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
                     oic.reporting1 (Report@2026A)
                   </div>
                 </button>
 
-                {/* OIC Reporting Set 2 */}
                 <button
                   type="button"
                   onClick={() => handleQuickSelect('oic_rep_2')}
                   className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
                     selectedQuickAccount === 'oic_rep_2'
-                      ? 'bg-cyan-950 border-cyan-400 text-cyan-200 shadow-[0_0_10px_rgba(6,182,212,0.2)]'
-                      : 'bg-[#05080b] border-slate-800 text-slate-400 hover:text-slate-200'
+                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
+                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
                   }`}
                 >
-                  <div className="font-semibold text-white text-[11px] flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
-                    <span>Set 2: OIC Reporting (Desk 2)</span>
+                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'oic_rep_2' ? 'text-cobalt-950' : 'text-snow-50'}`}>
+                    Set 2: OIC Reporting (Desk 2)
                   </div>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5 truncate">
+                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_rep_2' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
                     oic.reporting2 (Report@2026B)
                   </div>
                 </button>
@@ -291,14 +276,14 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             </div>
 
             {/* Super Admin option */}
-            <div className="pt-1 flex items-center justify-between text-xs border-t border-slate-800/80">
+            <div className="pt-2 flex items-center justify-between text-xs border-t border-cobalt-200">
               <button
                 type="button"
                 onClick={() => handleQuickSelect('super_admin')}
-                className={`text-[11px] font-mono px-2 py-1 rounded transition-colors ${
+                className={`text-[11px] font-mono px-3 py-1.5 rounded-lg border transition-all cursor-pointer ${
                   selectedQuickAccount === 'super_admin'
-                    ? 'bg-slate-800 text-cyan-300 font-bold'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 font-bold shadow-sm'
+                    : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50 font-semibold'
                 }`}
               >
                 Super Admin Account (admin / Panchayat@2026)
@@ -307,8 +292,8 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
           </div>
 
           {errorMessage && (
-            <div className="bg-red-950/60 border border-red-500/40 rounded-xl p-3 flex items-center gap-2 text-xs text-red-300 animate-fadeIn">
-              <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+            <div className="bg-rose-50 border border-rose-300 rounded-xl p-3 flex items-center gap-2 text-xs text-rose-800 font-medium">
+              <AlertCircle className="w-4 h-4 text-rose-700 shrink-0" />
               <span>{errorMessage}</span>
             </div>
           )}
@@ -316,40 +301,40 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
           {/* Login Form */}
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
-              <label className="text-xs font-semibold text-slate-300 block mb-1.5">
+              <label className="text-xs font-bold text-cobalt-950 block mb-1.5">
                 Staff / Officer ID
               </label>
               <div className="relative">
-                <User className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                <User className="w-4 h-4 text-cobalt-600 absolute left-3 top-3" />
                 <input
                   type="text"
                   required
                   value={adminId}
                   onChange={(e) => setAdminId(e.target.value)}
                   placeholder="e.g. oic.reporting1@panchayatcollege.ac.in"
-                  className="w-full bg-[#070b0e] border border-slate-800 rounded-xl pl-9 pr-4 py-2.5 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-cyan-400 font-mono"
+                  className="w-full bg-snow-50 border border-cobalt-200 rounded-xl pl-9 pr-4 py-2.5 text-xs text-cobalt-950 placeholder-cobalt-400 focus:outline-none focus:border-cobalt-600 focus:ring-2 focus:ring-acid-400/50 font-mono"
                 />
               </div>
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-300 block mb-1.5">
+              <label className="text-xs font-bold text-cobalt-950 block mb-1.5">
                 Security Password
               </label>
               <div className="relative">
-                <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
+                <Lock className="w-4 h-4 text-cobalt-600 absolute left-3 top-3" />
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••••••"
-                  className="w-full bg-[#070b0e] border border-slate-800 rounded-xl pl-9 pr-10 py-2.5 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-cyan-400 font-mono"
+                  className="w-full bg-snow-50 border border-cobalt-200 rounded-xl pl-9 pr-10 py-2.5 text-xs text-cobalt-950 placeholder-cobalt-400 focus:outline-none focus:border-cobalt-600 focus:ring-2 focus:ring-acid-400/50 font-mono"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-3 text-slate-500 hover:text-slate-300"
+                  className="absolute right-3 top-3 text-cobalt-600 hover:text-cobalt-950 cursor-pointer"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -359,9 +344,9 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full py-2.5 px-4 bg-gradient-to-r from-cyan-400 to-teal-400 hover:from-cyan-300 hover:to-teal-300 text-slate-950 font-bold rounded-xl text-xs transition-all shadow-[0_0_15px_rgba(6,182,212,0.3)] disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer mt-2"
+              className="w-full py-2.5 px-4 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-xl text-xs transition-all shadow-md disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer mt-2"
             >
-              <CheckCircle2 className="w-4 h-4" />
+              <CheckCircle2 className="w-4 h-4 text-cobalt-950" />
               <span>{isLoading ? 'Verifying Account...' : 'Sign In as Admission Officer'}</span>
             </button>
           </form>
@@ -369,10 +354,10 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
           {/* Divider */}
           <div className="relative my-3">
             <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-slate-800" />
+              <div className="w-full border-t border-cobalt-200" />
             </div>
             <div className="relative flex justify-center text-[10px] uppercase font-mono tracking-wider">
-              <span className="bg-[#0b1016] px-2 text-slate-500">Or use Admin Google Account</span>
+              <span className="bg-snow-50 px-2 text-cobalt-700 font-semibold">Or use Admin Google Account</span>
             </div>
           </div>
 
@@ -381,7 +366,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             type="button"
             onClick={handleGoogleSignIn}
             disabled={isLoading}
-            className="w-full py-2.5 px-4 bg-[#070b0e] hover:bg-slate-900 border border-slate-800 hover:border-cyan-500/40 text-slate-200 font-semibold rounded-xl text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+            className="w-full py-2.5 px-4 bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 text-snow-50 font-semibold rounded-xl text-xs transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24">
               <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
@@ -394,8 +379,8 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         </div>
 
         {/* Footer info */}
-        <div className="p-3 bg-[#070b0e] border-t border-cyan-950/40 text-center text-[10px] text-slate-500">
-          Admin and OIC credentials can be edited in the Admin Console under "Officer Credentials".
+        <div className="p-3 bg-snow-200 border-t border-cobalt-200 text-center text-[10px] text-cobalt-700 font-medium">
+          Admin and OIC credentials can be edited in the Admin Console under &quot;Officer Credentials&quot;.
         </div>
       </div>
     </div>

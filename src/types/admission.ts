@@ -98,3 +98,28 @@ export interface VacancySeat {
   vacantSeats: number;
   cutoffPercentage: number;
 }
+
+export type NoticeCategory =
+  | 'Selection Round'
+  | 'Spot Round'
+  | 'Verification'
+  | 'Roll Allotment'
+  | 'General'
+  | 'Urgent';
+
+export interface AdmissionNotice {
+  id: string;
+  title: string;
+  category: NoticeCategory;
+  description: string;
+  noticeDate: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  attachmentSize?: number;
+  attachmentUrl?: string;
+  postedBy?: string;
+  isPinned: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+

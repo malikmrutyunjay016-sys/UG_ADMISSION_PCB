@@ -1,10 +1,40 @@
 @import "tailwindcss";
 
+@theme {
+  /* 60% Cobalt Blue Spectrum */
+  --color-cobalt-50: #eef4ff;
+  --color-cobalt-100: #dce8ff;
+  --color-cobalt-200: #bdd4ff;
+  --color-cobalt-300: #8cb6ff;
+  --color-cobalt-400: #4d8eff;
+  --color-cobalt-500: #1b66ff;
+  --color-cobalt-600: #0047db;
+  --color-cobalt-700: #0038b3;
+  --color-cobalt-800: #062b85;
+  --color-cobalt-900: #08205e;
+  --color-cobalt-950: #041238;
+
+  /* 30% Snow White Spectrum */
+  --color-snow-50: #ffffff;
+  --color-snow-100: #fafcff;
+  --color-snow-200: #f1f6fd;
+  --color-snow-300: #e0eaf9;
+
+  /* 10% Acid Lime Spectrum */
+  --color-acid-100: #f4ffc9;
+  --color-acid-200: #e8ff94;
+  --color-acid-300: #d6ff52;
+  --color-acid-400: #bfff00;
+  --color-acid-500: #a4e000;
+  --color-acid-600: #7eb000;
+}
+
 @layer base {
   body {
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background-color: #070b0e;
-    color: #f1f5f9;
+    background: linear-gradient(145deg, #08205e 0%, #0038b3 52%, #062b85 100%);
+    color: #041238;
+    min-height: 100vh;
   }
 }
 
@@ -27,21 +57,21 @@
   animation: fadeIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Custom scrollbars for data tables and modal */
+/* Custom scrollbars for data tables and modals */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #070b0e;
+  background: #dce8ff;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #164e63;
+  background: #0047db;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #0891b2;
+  background: #a4e000;
 }

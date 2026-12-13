@@ -7,13 +7,8 @@ interface AdmissionMetricsProps {
 
 export const AdmissionMetrics: React.FC<AdmissionMetricsProps> = ({ records }) => {
   const stats = useMemo(() => {
-    // Overall stats across all phases
     const total = records.length;
-    
-    // Count specifically those having 'Reported' status
     const reportedCount = records.filter(r => r.status === 'Reported').length;
-    
-    // Statuses that count as "Pending"
     const pending = records.filter(r => 
       r.status === 'Selected' || 
       r.status === 'Document Verification Pending' || 
@@ -21,50 +16,43 @@ export const AdmissionMetrics: React.FC<AdmissionMetricsProps> = ({ records }) =
       r.status === 'Waiting'
     ).length;
     
-    // Global minimum cutoff percentage
-    const minCutoff = records.length > 0 ? Math.min(...records.map(r => r.percentage)) : 0;
-
     return {
       total,
       reportedCount,
-      pending,
-      minCutoff: minCutoff ? minCutoff.toFixed(1) : 'N/A'
+      pending
     };
   }, [records]);
 
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 animate-fadeIn">
+    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 animate-fadeIn">
       {/* 1. Allotted in Round (Total) */}
-      <div className="bg-[#0b1016] border border-cyan-950/40 rounded-xl p-3.5 sm:p-4 shadow-lg hover:border-cyan-500/30 transition-colors group">
-        <div className="text-[10px] sm:text-[11px] text-slate-400 uppercase font-mono tracking-wider">Total Allotted (Phase I-III)</div>
-        <div className="text-xl sm:text-2xl font-bold text-white font-outfit tabular-nums mt-0.5 group-hover:text-cyan-300 transition-colors">
-          {stats.total} <span className="text-xs font-medium text-slate-500">Candidates</span>
+      <div className="bg-gradient-to-b from-snow-50 to-snow-100 border border-cobalt-200 rounded-xl p-5 shadow-md transition-colors">
+        <div className="text-[11px] text-cobalt-600 uppercase font-mono tracking-wider font-bold">Total Allotted (Phase I-III)</div>
+        <div className="text-2xl sm:text-3xl font-extrabold text-cobalt-950 font-outfit tabular-nums mt-1">
+          {stats.total} <span className="text-xs font-semibold text-cobalt-600">Candidates</span>
         </div>
       </div>
 
       {/* 2. Reported */}
-      <div className="bg-[#0b1016] border border-cyan-950/40 rounded-xl p-3.5 sm:p-4 shadow-lg hover:border-emerald-500/30 transition-colors group">
-        <span className="block text-[10px] sm:text-[11px] text-emerald-400 uppercase font-mono tracking-wider">
-          <span>reported</span>
+      <div className="bg-gradient-to-b from-snow-50 to-snow-100 border border-cobalt-200 rounded-xl p-5 shadow-md transition-colors">
+        <span className="block text-[11px] text-cobalt-600 uppercase font-mono tracking-wider font-bold">
+          <span>Reported</span>
         </span>
-        <div className="text-xl sm:text-2xl font-bold text-emerald-300 font-outfit tabular-nums mt-0.5 group-hover:text-emerald-200 transition-colors">
-          {stats.reportedCount}
+        <div className="flex items-baseline gap-2 mt-1">
+          <div className="text-2xl sm:text-3xl font-extrabold text-cobalt-700 font-outfit tabular-nums">
+            {stats.reportedCount}
+          </div>
+          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950">
+            Active Desk
+          </span>
         </div>
       </div>
 
       {/* 3. Verification Pending */}
-      <div className="bg-[#0b1016] border border-cyan-950/40 rounded-xl p-3.5 sm:p-4 shadow-lg hover:border-amber-500/30 transition-colors group">
-        <div className="text-[10px] sm:text-[11px] text-amber-400 uppercase font-mono tracking-wider">Verification Pending</div>
-        <div className="text-xl sm:text-2xl font-bold text-amber-300 font-outfit tabular-nums mt-0.5 group-hover:text-amber-200 transition-colors">
+      <div className="bg-gradient-to-b from-snow-50 to-snow-100 border border-cobalt-200 rounded-xl p-5 shadow-md transition-colors">
+        <div className="text-[11px] text-cobalt-600 uppercase font-mono tracking-wider font-bold">Verification Pending</div>
+        <div className="text-2xl sm:text-3xl font-extrabold text-cobalt-950 font-outfit tabular-nums mt-1">
           {stats.pending}
-        </div>
-      </div>
-
-      {/* 4. Minimum Cutoff */}
-      <div className="bg-[#0b1016] border border-cyan-950/40 rounded-xl p-3.5 sm:p-4 shadow-lg hover:border-cyan-500/30 transition-colors group">
-        <div className="text-[10px] sm:text-[11px] text-cyan-400 uppercase font-mono tracking-wider">Global Min Cutoff %</div>
-        <div className="text-xl sm:text-2xl font-bold text-cyan-300 font-outfit tabular-nums mt-0.5 group-hover:text-cyan-200 transition-colors">
-          {stats.minCutoff}%
         </div>
       </div>
     </div>

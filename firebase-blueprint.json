@@ -43,6 +43,27 @@
       },
       "required": ["userId", "barcodeNumber", "name", "email", "status"]
     },
+    "admissionNotice": {
+      "title": "AdmissionNotice",
+      "description": "Official admission activity notices and circular attachments published by Admin",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Notice document identifier" },
+        "title": { "type": "string", "maxLength": 200, "description": "Notice headline" },
+        "category": { "type": "string", "enum": ["Selection Round", "Spot Round", "Verification", "Roll Allotment", "General", "Urgent"], "maxLength": 32, "description": "Admission activity category" },
+        "description": { "type": "string", "maxLength": 2000, "description": "Detailed notice message" },
+        "noticeDate": { "type": "string", "maxLength": 32, "description": "Effective notice date YYYY-MM-DD" },
+        "attachmentName": { "type": "string", "maxLength": 256, "description": "Uploaded attachment file name" },
+        "attachmentType": { "type": "string", "maxLength": 128, "description": "MIME type of uploaded attachment" },
+        "attachmentSize": { "type": "number", "description": "Byte size of uploaded attachment" },
+        "attachmentUrl": { "type": "string", "maxLength": 500, "description": "Optional external circular URL" },
+        "postedBy": { "type": "string", "maxLength": 128, "description": "Officer or Admin name who uploaded notice" },
+        "isPinned": { "type": "boolean", "description": "Whether the notice is pinned to the top bar" },
+        "createdAt": { "type": "string", "maxLength": 64, "description": "Creation timestamp ISO string" },
+        "updatedAt": { "type": "string", "maxLength": 64, "description": "Last update timestamp ISO string" }
+      },
+      "required": ["id", "title", "category", "description", "noticeDate", "isPinned", "createdAt"]
+    },
     "adminUser": {
       "title": "AdminUser",
       "description": "Authorized admission committee administrator",
@@ -63,6 +84,10 @@
     "/student_applications/{applicationId}": {
       "schema": { "$ref": "#/entities/studentApplication" },
       "description": "Student admission dossiers and uploaded certificates"
+    },
+    "/admission_notices/{noticeId}": {
+      "schema": { "$ref": "#/entities/admissionNotice" },
+      "description": "Official admission notices and circular updates uploaded by Admin"
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/adminUser" },

@@ -2,22 +2,21 @@ import React, { useState } from 'react';
 import { MeritRecord, RoundType, StreamType, CandidateStatus } from '../types/admission';
 import { parseExcelFile, downloadSampleTemplate, exportCandidatesToExcel } from '../utils/excelParser';
 import { User } from '../firebase';
-import { 
-  X, 
-  Upload, 
-  FileSpreadsheet, 
-  CheckCircle2, 
-  AlertTriangle, 
-  Plus, 
-  Trash2, 
-  Edit3, 
+import {
+  X,
+  Upload,
+  FileSpreadsheet,
+  CheckCircle2,
+  AlertTriangle,
+  Plus,
+  Trash2,
+  Edit3,
   RefreshCw,
   Shield,
   ShieldCheck,
   Layers,
   Search,
-  KeyRound, 
-  Lock, 
+  KeyRound,
   LogOut,
   Eye,
   EyeOff,
@@ -25,17 +24,23 @@ import {
   Save,
   Check,
   Copy,
-  Download
+  Download,
+  Megaphone,
+  Paperclip,
+  Pin,
+  Calendar,
+  ExternalLink,
 } from 'lucide-react';
+import { AdmissionNotice, NoticeCategory } from '../types/admission';
 
-import { AdminSession, DEFAULT_ADMIN_ID, DEFAULT_ADMIN_PASSWORD } from './AdminLoginModal';
-import { 
-  OfficerCredential, 
+import { AdminSession, DEFAULT_ADMIN_ID } from './AdminLoginModal';
+import {
+  OfficerCredential,
   OfficerRole,
-  getStoredOfficerCredentials, 
-  saveOfficerCredentials, 
+  getStoredOfficerCredentials,
+  saveOfficerCredentials,
   resetOfficerCredentialsToDefault,
-  SUPER_ADMIN_CREDENTIAL 
+  SUPER_ADMIN_CREDENTIAL,
 } from '../utils/authCredentials';
 
 interface AdminPortalProps {
@@ -53,6 +58,14 @@ interface AdminPortalProps {
   onDeleteRecord: (id: string) => Promise<void>;
   onResetSeedData: () => Promise<void>;
   onCleanDuplicates?: () => Promise<{ cleanedCount: number; totalRemaining: number }>;
+  onClearDatabase?: () => Promise<void>;
+  notices?: AdmissionNotice[];
+  onAddNotice?: (
+    notice: Omit<AdmissionNotice, 'id' | 'createdAt' | 'updatedAt'>,
+    file?: File | null
+  ) => Promise<void>;
+  onDeleteNotice?: (id: string) => Promise<void>;
+  onTogglePinNotice?: (notice: AdmissionNotice) => Promise<void>;
 }
 
 export const AdminPortal: React.FC<AdminPortalProps> = ({
@@ -70,11 +83,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onDeleteRecord,
   onResetSeedData,
   onCleanDuplicates,
+  onClearDatabase,
+  notices = [],
+  onAddNotice,
+  onDeleteNotice,
+  onTogglePinNotice,
 }) => {
-  // Navigation within Admin Console: 'merit' | 'officers'
-  const [activeAdminTab, setActiveAdminTab] = useState<'merit' | 'officers'>('merit');
+  const [activeAdminTab, setActiveAdminTab] = useState<'merit' | 'officers' | 'notices'>('merit');
 
-  // Excel & Merit State
   const [targetRound, setTargetRound] = useState<RoundType>('selection_round_1');
   const [syncMode, setSyncMode] = useState<'replace' | 'merge'>('replace');
   const [isCleaningDuplicates, setIsCleaningDuplicates] = useState(false);
@@ -86,7 +102,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [reflectedOicInfo, setReflectedOicInfo] = useState<{ count: number; roundName: string } | null>(null);
 
-  // Manual Add Form State (10 fields)
   const [showManualForm, setShowManualForm] = useState(false);
   const [manualBarcode, setManualBarcode] = useState('');
   const [manualName, setManualName] = useState('');
@@ -102,31 +117,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [manualRank, setManualRank] = useState('1');
   const [manualStatus, setManualStatus] = useState<CandidateStatus>('Selected');
 
-  // Candidate search within admin
   const [adminSearch, setAdminSearch] = useState('');
 
-  // -------------------------------------------------------------
-  // OIC Login Credentials State (4 Sets: OIC reporting, OIC roll no)
-  // -------------------------------------------------------------
   const [officerCredentials, setOfficerCredentials] = useState<OfficerCredential[]>(() => getStoredOfficerCredentials());
   const [editingOfficer, setEditingOfficer] = useState<OfficerCredential | null>(null);
-  const [showAddOfficerModal, setShowAddOfficerModal] = useState(false);
   const [visiblePasswordIds, setVisiblePasswordIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [officerSuccessMessage, setOfficerSuccessMessage] = useState<string | null>(null);
 
-  // Form for New / Edited Officer
   const [formOfficerName, setFormOfficerName] = useState('');
   const [formLoginId, setFormLoginId] = useState('');
   const [formPassword, setFormPassword] = useState('');
   const [formDesk, setFormDesk] = useState('');
   const [formRole, setFormRole] = useState<OfficerRole>('OIC reporting');
 
+  // Admission Notices Upload Form State
+  const [noticeTitle, setNoticeTitle] = useState('');
+  const [noticeCategory, setNoticeCategory] = useState<NoticeCategory>('Selection Round');
+  const [noticeDate, setNoticeDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [noticeDescription, setNoticeDescription] = useState('');
+  const [noticeAttachmentUrl, setNoticeAttachmentUrl] = useState('');
+  const [noticeFile, setNoticeFile] = useState<File | null>(null);
+  const [noticePinned, setNoticePinned] = useState(true);
+  const [isPublishingNotice, setIsPublishingNotice] = useState(false);
+
   if (isOpen === false) return null;
 
-  // -------------------------------------------------------------
-  // Excel File Handling
-  // -------------------------------------------------------------
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
     if (!selectedFile) return;
@@ -153,31 +169,27 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setParseError(null);
     try {
       const isSelectionRound = targetRound === 'selection_round_1' || targetRound === 'selection_round_2';
-      
-      // Ensure all candidates inherit the target round and proper status for reporting
       const candidatesToPublish: MeritRecord[] = parsedPreview.candidates.map((c) => ({
         ...c,
         roundType: targetRound,
         status: c.status || (isSelectionRound ? 'Selected' : 'Spot Eligible'),
-        updatedAt: new Date().toISOString()
+        updatedAt: new Date().toISOString(),
       }));
 
-      // Pass syncMode === 'replace' to ensure zero duplicate records
       await onAddRecords(candidatesToPublish, syncMode === 'replace');
-      
+
       const roundName = targetRound.replace(/_/g, ' ').toUpperCase();
       setSuccessMessage(
         `Successfully synced ${candidatesToPublish.length} clean student records to ${roundName}! All data is live with 0 duplicates and reflected in the OIC Reporting Console.`
       );
       setReflectedOicInfo({
         count: candidatesToPublish.length,
-        roundName
+        roundName,
       });
 
       setFile(null);
       setParsedPreview(null);
 
-      // Seamlessly switch to OIC Reporting Console so the newly reflected records appear
       if (onOpenOicReporting) {
         onOpenOicReporting();
       }
@@ -194,7 +206,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setParseError(null);
     try {
       const res = await onCleanDuplicates();
-      setSuccessMessage(`Deduplication complete! Purged ${res.cleanedCount} obsolete/duplicate records from database. Exactly ${res.totalRemaining} unique student records are now active.`);
+      setSuccessMessage(
+        `Deduplication complete! Purged ${res.cleanedCount} obsolete/duplicate records from database. Exactly ${res.totalRemaining} unique student records are now active.`
+      );
       setTimeout(() => setSuccessMessage(null), 5000);
     } catch (err) {
       setParseError(err instanceof Error ? err.message : 'Failed to clean duplicates');
@@ -241,7 +255,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       await onAddRecords([newCandidate]);
       setShowManualForm(false);
       setSuccessMessage(`Candidate ${manualName} successfully added!`);
-      // Reset
       setManualBarcode('');
       setManualName('');
       setManualMobile('');
@@ -254,9 +267,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
-  // -------------------------------------------------------------
-  // Officer Credentials Actions
-  // -------------------------------------------------------------
   const handleOpenEditOfficer = (officer: OfficerCredential) => {
     setEditingOfficer(officer);
     setFormOfficerName(officer.officerName);
@@ -304,10 +314,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   };
 
   const handleResetToDefaultOfficerSets = () => {
-    if (window.confirm('Reset all 4 OIC credentials sets back to official defaults?')) {
+    if (window.confirm('Reset all OIC credentials sets back to official defaults?')) {
       const defaults = resetOfficerCredentialsToDefault();
       setOfficerCredentials(defaults);
-      setOfficerSuccessMessage('Reset all 4 OIC reporting and roll no sets to default credentials.');
+      setOfficerSuccessMessage('Reset all OIC and verification sets to default credentials.');
       setTimeout(() => setOfficerSuccessMessage(null), 3500);
     }
   };
@@ -320,6 +330,53 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const togglePasswordVisibility = (id: string) => {
     setVisiblePasswordIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handlePublishNotice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddNotice) return;
+    if (!noticeTitle.trim()) {
+      setParseError('Please enter a headline for the admission notice.');
+      return;
+    }
+    if (!noticeDescription.trim() && !noticeFile && !noticeAttachmentUrl.trim()) {
+      setParseError('Please enter notice instructions, attach a circular file, or provide an official URL.');
+      return;
+    }
+
+    setIsPublishingNotice(true);
+    setParseError(null);
+    try {
+      await onAddNotice(
+        {
+          title: noticeTitle.trim(),
+          category: noticeCategory,
+          description:
+            noticeDescription.trim() ||
+            `Official ${noticeCategory} circular uploaded: ${noticeFile?.name || noticeTitle.trim()}`,
+          noticeDate: noticeDate || new Date().toISOString().split('T')[0],
+          attachmentName: noticeFile?.name,
+          attachmentType: noticeFile?.type || undefined,
+          attachmentSize: noticeFile?.size,
+          attachmentUrl: noticeAttachmentUrl.trim() || undefined,
+          postedBy: adminSession?.name || currentUser?.displayName || 'Admission Committee Admin',
+          isPinned: noticePinned,
+        },
+        noticeFile
+      );
+
+      setNoticeTitle('');
+      setNoticeDescription('');
+      setNoticeAttachmentUrl('');
+      setNoticeFile(null);
+      setNoticePinned(true);
+      setSuccessMessage('Admission notice published! It is now visible to students in the top header notice bar.');
+      setTimeout(() => setSuccessMessage(null), 4000);
+    } catch (err) {
+      setParseError(err instanceof Error ? err.message : 'Failed to publish admission notice.');
+    } finally {
+      setIsPublishingNotice(false);
+    }
   };
 
   const filteredAdminRecords = records.filter((r) => {
@@ -337,67 +394,68 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   });
 
   return (
-    <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fadeIn space-y-6">
+    <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
       {/* Top Breadcrumb Bar */}
-      <div className="flex items-center justify-between border-b border-cyan-950/40 pb-3">
+      <div className="flex items-center justify-between border-b border-cobalt-500/40 pb-3 gap-3">
         {onClose && (
           <button
             onClick={onClose}
-            className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1 font-mono transition-colors cursor-pointer"
+            className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-snow-50 to-snow-200 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 text-xs font-bold flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
           >
-            ← Back to Home
+            Back to Home
           </button>
         )}
-        <div className="flex items-center gap-3">
-          <span className="text-xs font-mono text-slate-400 hidden sm:inline">Panchayat College Central Administration</span>
+        <div className="flex items-center gap-3 ml-auto">
+          <span className="text-xs font-mono text-cobalt-100 hidden sm:inline">
+            Panchayat College Central Administration
+          </span>
           {onOpenOicReporting && (
             <button
               onClick={onOpenOicReporting}
-              className="text-xs text-cyan-300 hover:text-white bg-cyan-950/80 border border-cyan-500/40 px-3 py-1 rounded-lg flex items-center gap-1.5 transition-all cursor-pointer font-medium hover:border-cyan-400 shadow-[0_0_10px_rgba(6,182,212,0.15)]"
+              className="text-xs text-cobalt-950 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition-all cursor-pointer font-bold whitespace-nowrap shrink-0 shadow-sm"
             >
-              <span>Go to OIC Reporting Console →</span>
+              <span>Go to OIC Reporting Console</span>
             </button>
           )}
         </div>
       </div>
 
-      <div className="bg-[#0b1016] border border-cyan-800/50 rounded-2xl w-full shadow-2xl overflow-hidden">
-        
+      <div className="bg-snow-50 border border-cobalt-200 rounded-2xl w-full shadow-xl overflow-hidden">
         {/* Header */}
-        <div className="p-5 border-b border-cyan-950/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#070b0e]">
+        <div className="p-5 border-b border-cobalt-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 text-snow-50">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0 shadow-[0_0_15px_rgba(6,182,212,0.2)]">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-acid-400 to-acid-500 flex items-center justify-center text-cobalt-950 shrink-0 shadow-sm">
               <Shield className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-white font-outfit flex items-center gap-2">
+              <h2 className="text-lg font-bold text-snow-50 font-outfit flex items-center gap-2 flex-wrap">
                 <span>Admission Committee Central Console</span>
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-950 border border-cyan-500/40 text-cyan-300 font-mono">
+                <span className="text-[10px] px-2.5 py-0.5 rounded-md bg-acid-400 text-cobalt-950 font-mono font-bold">
                   Session 2026-27
                 </span>
               </h2>
-              <p className="text-xs text-slate-400">
-                Panchayat College, Bargarh · SAMS Merit Management & OIC Keystore
+              <p className="text-xs text-cobalt-100">
+                Panchayat College, Baragada · SAMS Merit Management & OIC Keystore
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {onOpenOicReporting && (
               <button
                 onClick={onOpenOicReporting}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-950/80 border border-cyan-500/50 text-cyan-300 hover:bg-cyan-900/60 flex items-center gap-1.5 cursor-pointer hover:border-cyan-400"
+                className="px-3.5 py-2 rounded-lg text-xs font-bold bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm"
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
+                <ShieldCheck className="w-3.5 h-3.5 text-cobalt-950" />
                 <span>OIC Reporting</span>
               </button>
             )}
             {onAdminLogout && (
               <button
                 onClick={onAdminLogout}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-950/40 border border-red-500/30 text-red-300 hover:bg-red-900/50 flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-cobalt-900/70 hover:bg-cobalt-900 border border-cobalt-400/50 text-snow-50 flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-3.5 h-3.5 text-acid-400" />
                 <span>Logout</span>
               </button>
             )}
@@ -406,54 +464,53 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
         {/* Content Body */}
         <div className="p-4 sm:p-6 space-y-6">
-          
           {/* Admin Auth Status Banner */}
           {isAdmin ? (
-            <div className="bg-[#070b0e] border border-cyan-500/40 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-[0_0_20px_rgba(6,182,212,0.1)]">
+            <div className="bg-snow-200 border border-cobalt-200 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
               <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
+                <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-cobalt-700 to-cobalt-600 flex items-center justify-center text-acid-400 shrink-0">
                   <UserCheck className="w-5 h-5" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-white font-outfit">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-bold text-cobalt-950 font-outfit">
                       {adminSession?.name || 'Chief Admission Officer'}
                     </span>
-                    <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/40 font-mono">
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-mono font-semibold">
                       Active Session ({adminSession?.role || 'Super Admin'})
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                  <div className="text-[11px] text-cobalt-700 font-mono mt-0.5">
                     ID: {adminSession?.adminId || currentUser?.email || DEFAULT_ADMIN_ID} · {adminSession?.desk || 'Central Committee'}
                   </div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setActiveAdminTab(activeAdminTab === 'officers' ? 'merit' : 'officers')}
-                  className="px-3 py-1.5 bg-slate-900 border border-slate-700 hover:border-cyan-500/40 text-cyan-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  className="px-3.5 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  <KeyRound className="w-3.5 h-3.5" />
+                  <KeyRound className="w-3.5 h-3.5 text-acid-400" />
                   <span>{activeAdminTab === 'officers' ? 'Switch to Excel Import' : 'Edit OIC Credentials'}</span>
                 </button>
                 {onAdminLogout && (
                   <button
                     type="button"
                     onClick={onAdminLogout}
-                    className="px-3 py-1.5 bg-red-950/40 border border-red-500/30 hover:bg-red-900/40 text-red-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                    className="px-3.5 py-2 bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-rose-600 hover:to-rose-700 text-snow-50 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
                   >
-                    <LogOut className="w-3.5 h-3.5" />
+                    <LogOut className="w-3.5 h-3.5 text-snow-50" />
                     <span>Log Out</span>
                   </button>
                 )}
               </div>
             </div>
           ) : (
-            <div className="bg-amber-950/40 border border-amber-600/40 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3 text-xs text-amber-300">
-                <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
+            <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3 text-xs text-amber-900">
+                <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0" />
                 <span>
                   You are browsing in Review Mode. Sign in with your <strong>Admin or OIC ID & Password</strong> to publish Excel sheets and verify candidate documents.
                 </span>
@@ -461,91 +518,104 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <button
                 type="button"
                 onClick={onOpenLoginModal}
-                className="px-4 py-2 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-bold rounded-lg text-xs shrink-0 whitespace-nowrap cursor-pointer shadow-lg"
+                className="px-4 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-lg text-xs shrink-0 whitespace-nowrap cursor-pointer"
               >
                 Sign In with Admin / OIC Credentials
               </button>
             </div>
           )}
 
-          {/* Sub Navigation: Switch between Excel Management and OIC Login Credentials */}
-          <div className="flex items-center gap-2 border-b border-cyan-950/40 pb-3">
+          {/* Sub Navigation */}
+          <div className="flex items-center gap-2 border-b border-cobalt-200 pb-3 flex-wrap">
             <button
               type="button"
               onClick={() => setActiveAdminTab('merit')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+              className={`px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
                 activeAdminTab === 'merit'
-                  ? 'bg-cyan-950 text-cyan-300 border border-cyan-500/40 shadow-[0_0_12px_rgba(6,182,212,0.15)]'
-                  : 'text-slate-400 hover:text-white bg-[#070b0e] border border-slate-800'
+                  ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                  : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
               }`}
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-cyan-400" />
+              <FileSpreadsheet className={`w-3.5 h-3.5 ${activeAdminTab === 'merit' ? 'text-cobalt-950' : 'text-acid-400'}`} />
               <span>SAMS Excel Sheets & Merit List</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveAdminTab('officers')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
+              className={`px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
                 activeAdminTab === 'officers'
-                  ? 'bg-cyan-950 text-cyan-300 border border-cyan-500/40 shadow-[0_0_12px_rgba(6,182,212,0.15)]'
-                  : 'text-slate-400 hover:text-white bg-[#070b0e] border border-slate-800'
+                  ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                  : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
               }`}
             >
-              <KeyRound className="w-3.5 h-3.5 text-cyan-400" />
+              <KeyRound className={`w-3.5 h-3.5 ${activeAdminTab === 'officers' ? 'text-cobalt-950' : 'text-acid-400'}`} />
               <span>Officer Login Credentials (VO & OIC)</span>
-              <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-cyan-900/80 text-cyan-200 font-mono">
+              <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-snow-50 text-cobalt-950 font-mono font-bold tabular-nums">
                 {officerCredentials.length} Sets
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveAdminTab('notices')}
+              className={`px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
+                activeAdminTab === 'notices'
+                  ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                  : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+              }`}
+            >
+              <Megaphone className={`w-3.5 h-3.5 ${activeAdminTab === 'notices' ? 'text-cobalt-950' : 'text-acid-400'}`} />
+              <span>Admission Notices</span>
+              <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-snow-50 text-cobalt-950 font-mono font-bold tabular-nums">
+                {notices.length}
               </span>
             </button>
           </div>
 
           {/* Alerts */}
           {officerSuccessMessage && (
-            <div className="bg-emerald-950/60 border border-emerald-500/40 rounded-xl p-3.5 flex items-center gap-3 text-xs text-emerald-300 animate-fadeIn">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <div className="bg-emerald-50 border border-emerald-300 rounded-xl p-3.5 flex items-center gap-3 text-xs text-emerald-900 font-medium">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>{officerSuccessMessage}</span>
             </div>
           )}
 
           {successMessage && (
-            <div className="bg-emerald-950/80 border border-emerald-500/50 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-emerald-200 animate-fadeIn shadow-lg">
-              <div className="flex items-center gap-2.5">
-                <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+            <div className="bg-emerald-50 border border-emerald-300 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-emerald-900 shadow-sm">
+              <div className="flex items-center gap-2.5 font-medium">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
                 <span>{successMessage}</span>
               </div>
               {reflectedOicInfo && onOpenOicReporting && (
                 <button
                   type="button"
                   onClick={onOpenOicReporting}
-                  className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs rounded-lg transition-all cursor-pointer shadow-[0_0_12px_rgba(16,185,129,0.3)] shrink-0 flex items-center gap-1.5"
+                  className="px-3.5 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold text-xs rounded-lg transition-colors cursor-pointer shrink-0 flex items-center gap-1.5 whitespace-nowrap"
                 >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>View in OIC Reporting Console ↗</span>
+                  <ShieldCheck className="w-3.5 h-3.5 text-cobalt-950" />
+                  <span>View in OIC Reporting Console</span>
                 </button>
               )}
             </div>
           )}
 
           {parseError && (
-            <div className="bg-red-950/60 border border-red-500/40 rounded-xl p-3.5 flex items-center gap-3 text-xs text-red-300 animate-fadeIn">
-              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+            <div className="bg-rose-50 border border-rose-300 rounded-xl p-3.5 flex items-center gap-3 text-xs text-rose-900 font-medium">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
               <span>{parseError}</span>
             </div>
           )}
 
-          {/* ========================================================= */}
-          {/* TAB 1: OIC LOGIN CREDENTIALS MANAGEMENT (Requested by User) */}
-          {/* ========================================================= */}
+          {/* TAB 1: OIC LOGIN CREDENTIALS MANAGEMENT */}
           {activeAdminTab === 'officers' && (
-            <div className="space-y-6 animate-fadeIn">
+            <div className="space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-bold text-white font-outfit flex items-center gap-2">
-                    <KeyRound className="w-4 h-4 text-cyan-400" />
+                  <h3 className="text-sm font-bold text-cobalt-950 font-outfit flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-cobalt-600" />
                     <span>Officer-in-Charge (OIC) Login Credential Keystore</span>
                   </h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Admin can edit IDs, passwords, and desk allocations for <strong>'OIC reporting'</strong> and <strong>'OIC roll no'</strong>.
+                  <p className="text-xs text-cobalt-800 mt-0.5">
+                    Admin can edit IDs, passwords, and desk allocations for <strong>&apos;OIC reporting&apos;</strong> and <strong>&apos;OIC roll no&apos;</strong>.
                   </p>
                 </div>
 
@@ -553,84 +623,78 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <button
                     type="button"
                     onClick={handleResetToDefaultOfficerSets}
-                    className="px-3 py-1.5 text-xs text-slate-300 bg-slate-900 border border-slate-700 hover:border-cyan-500/40 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+                    className="px-3.5 py-2 text-xs text-snow-50 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 rounded-lg font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Reset 4 Sets to Default</span>
+                    <RefreshCw className="w-3.5 h-3.5 text-acid-400" />
+                    <span>Reset Sets to Default</span>
                   </button>
                 </div>
               </div>
 
-              {/* 4 Sets Summary Matrix */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {officerCredentials.map((officer, index) => {
                   const isVisible = visiblePasswordIds[officer.id];
                   const isReporting = officer.role === 'OIC reporting';
 
                   return (
-                    <div 
+                    <div
                       key={officer.id}
-                      className="bg-[#070b0e] border border-cyan-950/70 hover:border-cyan-500/40 rounded-xl p-4.5 space-y-3 transition-all relative overflow-hidden"
+                      className="bg-snow-200 border border-cobalt-200 rounded-xl p-4 space-y-3"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-bold text-white font-outfit">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-bold text-cobalt-950 font-outfit">
                               Set {index + 1}: {officer.officerName}
                             </span>
-                            <span className={`text-[10px] px-2 py-0.5 rounded font-mono font-semibold ${
-                              isReporting 
-                                ? 'bg-cyan-950 text-cyan-300 border border-cyan-500/40' 
-                                : 'bg-teal-950 text-teal-300 border border-teal-500/40'
-                            }`}>
+                            <span className="text-[10px] px-2 py-0.5 rounded font-mono font-semibold bg-snow-50 text-cobalt-900 border border-cobalt-200">
                               {officer.role}
                             </span>
                           </div>
-                          <div className="text-[11px] text-slate-400 mt-0.5">
-                            {officer.desk}
-                          </div>
+                          <div className="text-[11px] text-cobalt-700 mt-0.5">{officer.desk}</div>
                         </div>
 
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditOfficer(officer)}
-                            className="p-1.5 text-cyan-300 hover:text-white bg-cyan-950/60 hover:bg-cyan-900/60 border border-cyan-500/30 rounded-lg transition-colors cursor-pointer text-xs flex items-center gap-1"
-                            title="Edit this OIC login ID and password"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                            <span>Edit</span>
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditOfficer(officer)}
+                          className="px-2.5 py-1.5 text-cobalt-950 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 rounded-lg transition-colors cursor-pointer text-xs font-bold flex items-center gap-1 shrink-0 shadow-xs"
+                          title="Edit this OIC login ID and password"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-cobalt-950" />
+                          <span>Edit</span>
+                        </button>
                       </div>
 
-                      {/* Login Credentials Box */}
-                      <div className="bg-[#0b1016] border border-slate-800 rounded-lg p-3 space-y-2 text-xs font-mono">
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500 text-[11px]">Staff Login ID:</span>
+                      <div className="bg-snow-50 border border-cobalt-200 rounded-lg p-3 space-y-2 text-xs font-mono">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-cobalt-700 text-[11px]">Staff Login ID:</span>
                           <div className="flex items-center gap-1.5">
-                            <span className="text-slate-200 font-semibold select-all">{officer.loginId}</span>
+                            <span className="text-cobalt-950 font-semibold select-all">{officer.loginId}</span>
                             <button
                               type="button"
                               onClick={() => handleCopyCredentials(officer.loginId, `${officer.id}_id`)}
-                              className="text-slate-500 hover:text-cyan-400"
+                              className="text-cobalt-500 hover:text-cobalt-900 cursor-pointer"
                               title="Copy ID"
                             >
-                              {copiedId === `${officer.id}_id` ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                              {copiedId === `${officer.id}_id` ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-700" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
                             </button>
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500 text-[11px]">Password:</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-cobalt-700 text-[11px]">Password:</span>
                           <div className="flex items-center gap-1.5">
-                            <span className="text-cyan-300 font-semibold select-all">
+                            <span className="text-cobalt-950 font-semibold select-all">
                               {isVisible ? officer.password : '••••••••••••'}
                             </span>
                             <button
                               type="button"
                               onClick={() => togglePasswordVisibility(officer.id)}
-                              className="text-slate-500 hover:text-slate-300 p-0.5"
+                              className="text-cobalt-500 hover:text-cobalt-900 p-0.5 cursor-pointer"
                               title={isVisible ? 'Hide password' : 'Show password'}
                             >
                               {isVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -638,29 +702,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <button
                               type="button"
                               onClick={() => handleCopyCredentials(officer.password, `${officer.id}_pass`)}
-                              className="text-slate-500 hover:text-cyan-400 ml-1"
+                              className="text-cobalt-500 hover:text-cobalt-900 ml-1 cursor-pointer"
                               title="Copy password"
                             >
-                              {copiedId === `${officer.id}_pass` ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                              {copiedId === `${officer.id}_pass` ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-700" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
                             </button>
                           </div>
                         </div>
                       </div>
 
-                      {/* Role powers summary */}
-                      <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-900">
+                      <div className="flex items-center justify-between text-[11px] text-cobalt-800 pt-1 border-t border-cobalt-200">
                         <span>
-                          {isReporting 
-                            ? 'Powers: Physical reporting & certificate approvals' 
+                          {isReporting
+                            ? 'Powers: Physical reporting & certificate approvals'
                             : 'Powers: Allotting college roll nos & confirming admission'}
                         </span>
                         <button
                           type="button"
                           onClick={() => handleToggleOfficerActive(officer.id)}
-                          className={`text-[10px] font-mono px-2 py-0.5 rounded cursor-pointer ${
-                            officer.active 
-                              ? 'bg-emerald-950 text-emerald-300 border border-emerald-500/30' 
-                              : 'bg-red-950 text-red-300 border border-red-500/30'
+                          className={`text-[10px] font-mono px-2.5 py-1 rounded font-semibold cursor-pointer ${
+                            officer.active
+                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
+                              : 'bg-rose-50 text-rose-800 border border-rose-300'
                           }`}
                         >
                           {officer.active ? 'Account Active' : 'Account Disabled'}
@@ -672,40 +739,275 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
 
               {/* Super Admin Credential Box */}
-              <div className="bg-[#070b0e] border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
+              <div className="bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 text-snow-50 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
                 <div>
-                  <div className="text-xs font-bold text-white font-outfit flex items-center gap-2">
-                    <Shield className="w-3.5 h-3.5 text-cyan-400" />
+                  <div className="text-xs font-bold text-snow-50 font-outfit flex items-center gap-2">
+                    <Shield className="w-4 h-4 text-acid-400" />
                     <span>Super Administrator Account (All Privileges)</span>
                   </div>
-                  <div className="text-[11px] text-slate-400 font-mono mt-0.5">
-                    Login ID: <strong className="text-slate-200">{SUPER_ADMIN_CREDENTIAL.loginId}</strong> · Password: <strong className="text-cyan-300">{SUPER_ADMIN_CREDENTIAL.password}</strong>
+                  <div className="text-[11px] text-cobalt-100 font-mono mt-0.5">
+                    Login ID: <strong className="text-acid-300">{SUPER_ADMIN_CREDENTIAL.loginId}</strong> · Password:{' '}
+                    <strong className="text-acid-300">{SUPER_ADMIN_CREDENTIAL.password}</strong>
                   </div>
                 </div>
-                <div className="text-[10px] text-slate-500 font-mono">
+                <div className="text-[10px] text-acid-300 font-mono font-semibold">
                   Full Authority over Excel imports and OIC keystore
                 </div>
               </div>
             </div>
           )}
 
-          {/* ========================================================= */}
+          {/* TAB 3: UPLOAD & MANAGE ADMISSION ACTIVITY NOTICES */}
+          {activeAdminTab === 'notices' && (
+            <div className="space-y-6">
+              <form
+                onSubmit={handlePublishNotice}
+                className="bg-snow-200 border border-cobalt-200 rounded-xl p-5 space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-cobalt-200 pb-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-cobalt-950 font-outfit flex items-center gap-2">
+                      <Megaphone className="w-4 h-4 text-cobalt-600" />
+                      <span>Upload Notice Related to Admission Activities</span>
+                    </h3>
+                    <p className="text-xs text-cobalt-800 mt-0.5">
+                      Uploaded notices appear immediately in the top header notice bar for all applicants.
+                    </p>
+                  </div>
+                  <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded bg-acid-400 text-cobalt-950 shrink-0 self-start">
+                    Live Header Sync
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="sm:col-span-2">
+                    <label className="text-xs font-bold text-cobalt-950 block mb-1.5">
+                      Notice Title / Headline *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={200}
+                      value={noticeTitle}
+                      onChange={(e) => setNoticeTitle(e.target.value)}
+                      placeholder="e.g. Phase-I Selection Reporting Schedule & Document Checklist"
+                      className="w-full bg-snow-50 border border-cobalt-200 rounded-xl px-3.5 py-2 text-xs text-cobalt-950 placeholder-cobalt-400 focus:outline-none focus:border-cobalt-600 focus:ring-2 focus:ring-acid-400/50"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-cobalt-950 block mb-1.5">
+                      Admission Activity Category *
+                    </label>
+                    <select
+                      value={noticeCategory}
+                      onChange={(e) => setNoticeCategory(e.target.value as NoticeCategory)}
+                      className="w-full bg-snow-50 border border-cobalt-200 rounded-xl px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600"
+                    >
+                      <option value="Selection Round">Selection Round</option>
+                      <option value="Spot Round">Spot Round</option>
+                      <option value="Verification">Verification</option>
+                      <option value="Roll Allotment">Roll Allotment</option>
+                      <option value="General">General</option>
+                      <option value="Urgent">Urgent</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-cobalt-950 block mb-1.5">
+                    Notice Details / Instructions
+                  </label>
+                  <textarea
+                    rows={3}
+                    maxLength={2000}
+                    value={noticeDescription}
+                    onChange={(e) => setNoticeDescription(e.target.value)}
+                    placeholder="Enter reporting dates, counter room numbers, fee guidelines, or document requirements..."
+                    className="w-full bg-snow-50 border border-cobalt-200 rounded-xl px-3.5 py-2 text-xs text-cobalt-950 placeholder-cobalt-400 focus:outline-none focus:border-cobalt-600 focus:ring-2 focus:ring-acid-400/50"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+                  <div>
+                    <label className="text-xs font-bold text-cobalt-950 block mb-1.5">
+                      Effective Date
+                    </label>
+                    <input
+                      type="date"
+                      value={noticeDate}
+                      onChange={(e) => setNoticeDate(e.target.value)}
+                      className="w-full bg-snow-50 border border-cobalt-200 rounded-xl px-3.5 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-cobalt-950 block mb-1.5">
+                      Upload Circular File (PDF / Image / Doc)
+                    </label>
+                    <label className="flex items-center gap-2 bg-snow-50 border border-dashed border-cobalt-400 rounded-xl px-3 py-2 text-xs text-cobalt-800 hover:border-cobalt-700 cursor-pointer">
+                      <Paperclip className="w-3.5 h-3.5 text-cobalt-600 shrink-0" />
+                      <span className="truncate font-medium">
+                        {noticeFile ? noticeFile.name : 'Choose PDF / Image / Doc'}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.xlsx,.csv"
+                        onChange={(e) => setNoticeFile(e.target.files?.[0] || null)}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-cobalt-950 block mb-1.5">
+                      External Circular URL (Optional)
+                    </label>
+                    <input
+                      type="url"
+                      maxLength={500}
+                      value={noticeAttachmentUrl}
+                      onChange={(e) => setNoticeAttachmentUrl(e.target.value)}
+                      placeholder="https://samsodisha.gov.in/..."
+                      className="w-full bg-snow-50 border border-cobalt-200 rounded-xl px-3.5 py-2 text-xs text-cobalt-950 placeholder-cobalt-400 focus:outline-none focus:border-cobalt-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-cobalt-200">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-cobalt-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={noticePinned}
+                      onChange={(e) => setNoticePinned(e.target.checked)}
+                      className="w-4 h-4 accent-cobalt-700 rounded cursor-pointer"
+                    />
+                    <span>Pin notice to top header bar</span>
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={isPublishingNotice}
+                    className="px-5 py-2.5 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-50"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-cobalt-950" />
+                    <span>{isPublishingNotice ? 'Publishing Notice...' : 'Publish Admission Notice'}</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Published Notices List */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-cobalt-700">
+                    Published Admission Notices ({notices.length})
+                  </h4>
+                </div>
+
+                {notices.length === 0 ? (
+                  <div className="bg-snow-200 border border-cobalt-200 rounded-xl p-8 text-center text-xs text-cobalt-700">
+                    No admission notices published yet. Use the form above to upload your first notice.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {notices.map((notice) => (
+                      <div
+                        key={notice.id}
+                        className="bg-snow-200 border border-cobalt-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3"
+                      >
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="px-2 py-0.5 rounded bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 text-[10px] font-bold uppercase">
+                              {notice.category}
+                            </span>
+                            {notice.isPinned && (
+                              <span className="px-2 py-0.5 rounded bg-cobalt-800 text-snow-50 text-[10px] font-semibold flex items-center gap-1">
+                                <Pin className="w-3 h-3 text-acid-400" />
+                                Pinned
+                              </span>
+                            )}
+                            <span className="text-[11px] font-mono text-cobalt-700 flex items-center gap-1">
+                              <Calendar className="w-3 h-3" />
+                              {notice.noticeDate}
+                            </span>
+                          </div>
+                          <div className="text-sm font-bold text-cobalt-950 font-outfit">{notice.title}</div>
+                          <p className="text-xs text-cobalt-800 whitespace-pre-wrap">{notice.description}</p>
+                          {(notice.attachmentName || notice.attachmentUrl) && (
+                            <div className="flex items-center gap-3 flex-wrap pt-1 text-[11px] text-cobalt-700 font-mono">
+                              {notice.attachmentName && (
+                                <span className="flex items-center gap-1 bg-snow-50 px-2 py-0.5 rounded border border-cobalt-200">
+                                  <Paperclip className="w-3 h-3 text-cobalt-600" />
+                                  {notice.attachmentName}
+                                </span>
+                              )}
+                              {notice.attachmentUrl && (
+                                <a
+                                  href={notice.attachmentUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="flex items-center gap-1 text-cobalt-700 hover:text-cobalt-950 underline"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>External Circular</span>
+                                </a>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onTogglePinNotice && (
+                            <button
+                              type="button"
+                              onClick={() => onTogglePinNotice(notice)}
+                              className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                                notice.isPinned
+                                  ? 'bg-acid-400 border-acid-500 text-cobalt-950'
+                                  : 'bg-snow-50 border-cobalt-200 text-cobalt-800 hover:bg-cobalt-50'
+                              }`}
+                            >
+                              <Pin className="w-3 h-3" />
+                              <span>{notice.isPinned ? 'Pinned' : 'Pin'}</span>
+                            </button>
+                          )}
+                          {onDeleteNotice && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteNotice(notice.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-rose-600 to-rose-700 hover:from-rose-700 hover:to-rose-800 text-snow-50 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Delete</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* TAB 2: EXCEL MERIT IMPORT & CANDIDATE MANAGEMENT */}
-          {/* ========================================================= */}
           {activeAdminTab === 'merit' && (
             <>
-              {/* Section 1: Excel Sheet Import Card */}
-              <div className="bg-[#070b0e] border border-cyan-950/60 rounded-xl p-5 space-y-4">
+              <div className="bg-snow-200 border border-cobalt-200 rounded-xl p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div>
-                    <h3 className="text-sm font-bold text-white font-outfit flex items-center gap-2">
-                      <FileSpreadsheet className="w-4 h-4 text-cyan-400" />
+                    <h3 className="text-sm font-bold text-cobalt-950 font-outfit flex items-center gap-2">
+                      <FileSpreadsheet className="w-4 h-4 text-cobalt-600" />
                       <span>Upload SAMS Merit Excel Sheet (10 Admission Fields)</span>
                     </h3>
-                    <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                      Automatically imports and maps: <strong className="text-cyan-300">Barcode No</strong>, <strong className="text-cyan-300">Applicant Name</strong>, <strong className="text-cyan-300">Admission Date</strong>, <strong className="text-cyan-300">Mark(%)</strong>, <strong className="text-cyan-300">Social Category</strong>, <strong className="text-cyan-300">Selection Category</strong>, <strong className="text-cyan-300">Mobile Number</strong>, <strong className="text-cyan-300">Board Name</strong>, <strong className="text-cyan-300">Stream</strong>, and <strong className="text-cyan-300">Major Subject</strong>.
+                    <p className="text-xs text-cobalt-800 mt-1 leading-relaxed">
+                      Automatically imports and maps: <strong className="text-cobalt-950">Barcode No</strong>,{' '}
+                      <strong className="text-cobalt-950">Applicant Name</strong>, <strong className="text-cobalt-950">Admission Date</strong>,{' '}
+                      <strong className="text-cobalt-950">Mark(%)</strong>, <strong className="text-cobalt-950">Social Category</strong>,{' '}
+                      <strong className="text-cobalt-950">Selection Category</strong>, <strong className="text-cobalt-950">Mobile Number</strong>,{' '}
+                      <strong className="text-cobalt-950">Board Name</strong>, <strong className="text-cobalt-950">Stream</strong>, and{' '}
+                      <strong className="text-cobalt-950">Major Subject</strong>.
                     </p>
-                    {/* Visual 10-field badges */}
                     <div className="flex flex-wrap gap-1.5 mt-2">
                       {[
                         '1. Barcode No',
@@ -721,7 +1023,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       ].map((fieldBadge, idx) => (
                         <span
                           key={idx}
-                          className="text-[10px] px-2 py-0.5 rounded bg-cyan-950/70 border border-cyan-500/30 text-cyan-300 font-mono"
+                          className="text-[10px] px-2 py-0.5 rounded bg-snow-50 border border-cobalt-200 text-cobalt-900 font-mono font-medium"
                         >
                           {fieldBadge}
                         </span>
@@ -729,22 +1031,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
                     <button
                       type="button"
                       onClick={() => downloadSampleTemplate(targetRound)}
-                      className="px-3 py-1.5 text-xs text-cyan-300 bg-cyan-950/80 hover:bg-cyan-900/60 border border-cyan-500/40 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+                      className="px-3.5 py-2 text-xs text-snow-50 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 rounded-lg font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
                       title="Download blank sample Excel template with 10 exact column headers"
                     >
-                      <Download className="w-3.5 h-3.5 text-cyan-400" />
+                      <Download className="w-3.5 h-3.5 text-acid-400" />
                       <span>Download 10-Field Template</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowManualForm(!showManualForm)}
-                      className="px-3 py-1.5 text-xs text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-lg flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                      className={`px-3.5 py-2 text-xs rounded-lg flex items-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
+                        showManualForm
+                          ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                          : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
+                      }`}
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      <Plus className={`w-3.5 h-3.5 ${showManualForm ? 'text-cobalt-950' : 'text-acid-400'}`} />
                       <span>{showManualForm ? 'Hide Form' : 'Add Single'}</span>
                     </button>
                   </div>
@@ -753,11 +1059,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 {/* Target Round Picker & Sync Mode */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs text-slate-400 font-medium">Target Section & Round:</span>
+                    <span className="text-xs text-cobalt-950 font-bold">Target Section & Round:</span>
                     <select
                       value={targetRound}
                       onChange={(e) => setTargetRound(e.target.value as RoundType)}
-                      className="bg-slate-900 border border-slate-700 text-xs text-slate-200 rounded-lg px-2.5 py-1.5 focus:border-cyan-500 focus:outline-none"
+                      className="bg-snow-50 border border-cobalt-200 text-xs text-cobalt-950 font-semibold rounded-lg px-2.5 py-2 focus:border-cobalt-600 focus:outline-none"
                     >
                       <option value="selection_round_1">Selection Round 1</option>
                       <option value="selection_round_2">Selection Round 2</option>
@@ -766,15 +1072,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </select>
                   </div>
 
-                  <div className="flex items-center gap-2 bg-[#05080b] p-1 rounded-lg border border-slate-800">
-                    <span className="text-[11px] text-slate-400 pl-1.5 font-medium">Sync Mode:</span>
+                  <div className="flex items-center gap-1.5 bg-snow-50 p-1 rounded-lg border border-cobalt-200 flex-wrap">
+                    <span className="text-[11px] text-cobalt-800 pl-1.5 font-bold">Sync Mode:</span>
                     <button
                       type="button"
                       onClick={() => setSyncMode('replace')}
-                      className={`px-2.5 py-1 rounded text-[11px] font-medium transition-all cursor-pointer ${
+                      className={`px-2.5 py-1.5 rounded text-[11px] transition-all whitespace-nowrap cursor-pointer ${
                         syncMode === 'replace'
-                          ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                          : 'text-slate-400 hover:text-white'
+                          ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-xs'
+                          : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
                       }`}
                       title="Replaces records for target round - eliminates duplicate rows"
                     >
@@ -783,10 +1089,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <button
                       type="button"
                       onClick={() => setSyncMode('merge')}
-                      className={`px-2.5 py-1 rounded text-[11px] font-medium transition-all cursor-pointer ${
+                      className={`px-2.5 py-1.5 rounded text-[11px] transition-all whitespace-nowrap cursor-pointer ${
                         syncMode === 'merge'
-                          ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                          : 'text-slate-400 hover:text-white'
+                          ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-xs'
+                          : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
                       }`}
                       title="Updates matching barcodes and adds new records"
                     >
@@ -794,7 +1100,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     </button>
                   </div>
                 </div>
-                <div className="border-2 border-dashed border-cyan-950/80 hover:border-cyan-500/50 rounded-xl p-6 text-center bg-[#0a0f15]/60 transition-colors">
+
+                <div className="border-2 border-dashed border-cobalt-300 hover:border-cobalt-600 rounded-xl p-6 text-center bg-snow-50 transition-colors">
                   <input
                     type="file"
                     id="excelUploadInput"
@@ -803,35 +1110,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     className="hidden"
                   />
                   <label htmlFor="excelUploadInput" className="cursor-pointer flex flex-col items-center justify-center gap-2">
-                    <div className="w-12 h-12 rounded-full bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400">
+                    <div className="w-12 h-12 rounded-full bg-gradient-to-br from-cobalt-700 to-cobalt-600 flex items-center justify-center text-acid-400 shadow-sm">
                       <Upload className="w-6 h-6" />
                     </div>
-                    <div className="text-sm font-semibold text-white">
+                    <div className="text-sm font-bold text-cobalt-950">
                       {file ? file.name : 'Click to select or drag and drop SAMS Excel Sheet'}
                     </div>
-                    <p className="text-xs text-slate-500">
+                    <p className="text-xs text-cobalt-700">
                       Supported formats: Microsoft Excel (.xlsx, .xls) and Comma-Separated Values (.csv)
                     </p>
                   </label>
                 </div>
 
-                {/* Parsed Preview Table */}
                 {isParsing && (
-                  <div className="text-center py-4 text-xs text-cyan-400 flex items-center justify-center gap-2">
-                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  <div className="text-center py-4 text-xs text-cobalt-900 font-semibold flex items-center justify-center gap-2">
+                    <RefreshCw className="w-4 h-4 animate-spin text-cobalt-600" />
                     <span>Parsing spreadsheet and extracting all 10 admission fields...</span>
                   </div>
                 )}
 
                 {parsedPreview && (
-                  <div className="bg-[#0b1016] border border-cyan-950/60 rounded-xl p-4 space-y-3 animate-fadeIn">
+                  <div className="bg-snow-50 border border-cobalt-200 rounded-xl p-4 space-y-3">
                     <div className="flex items-center justify-between flex-wrap gap-2">
-                      <div className="text-xs text-slate-300 font-semibold flex items-center gap-2 flex-wrap">
-                        <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                      <div className="text-xs text-cobalt-950 font-bold flex items-center gap-2 flex-wrap">
                         <span>Parsed {parsedPreview.candidates.length} candidates from {file?.name}</span>
                         {(targetRound === 'selection_round_1' || targetRound === 'selection_round_2') && (
-                          <span className="text-[10px] font-mono font-medium text-emerald-300 bg-emerald-950/80 border border-emerald-500/40 px-2 py-0.5 rounded-full flex items-center gap-1">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                          <span className="text-[10px] font-mono font-bold text-cobalt-950 bg-acid-300 border border-acid-500 px-2 py-0.5 rounded-md">
                             Reflects to OIC Reporting Console
                           </span>
                         )}
@@ -839,9 +1143,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       <button
                         onClick={handleConfirmImport}
                         disabled={isSaving}
-                        className="px-4 py-2 text-xs font-semibold text-[#070b0e] bg-gradient-to-r from-cyan-400 via-teal-300 to-emerald-400 hover:from-cyan-300 hover:to-emerald-300 rounded-lg transition-all flex items-center gap-1.5 shadow-[0_0_15px_rgba(6,182,212,0.3)] disabled:opacity-50 cursor-pointer"
+                        className="px-4 py-2 text-xs font-bold text-cobalt-950 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap cursor-pointer shadow-sm"
                       >
-                        {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                        {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-cobalt-950" /> : <CheckCircle2 className="w-3.5 h-3.5 text-cobalt-950" />}
                         <span>
                           {targetRound === 'selection_round_1' || targetRound === 'selection_round_2'
                             ? 'Confirm & Reflect to OIC Reporting Console'
@@ -850,9 +1154,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </button>
                     </div>
 
-                    <div className="overflow-x-auto max-h-60 rounded-lg border border-slate-800">
+                    <div className="overflow-x-auto max-h-60 rounded-lg border border-cobalt-200">
                       <table className="w-full text-left text-xs whitespace-nowrap">
-                        <thead className="bg-[#070b0e] text-slate-400 sticky top-0 border-b border-slate-800">
+                        <thead className="bg-gradient-to-r from-cobalt-800 to-cobalt-600 text-snow-50 sticky top-0">
                           <tr>
                             <th className="py-2.5 px-3">#</th>
                             <th className="py-2.5 px-3">1. Barcode No</th>
@@ -868,30 +1172,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <th className="py-2.5 px-3">Status</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-800 text-slate-300 font-mono text-[11px]">
+                        <tbody className="divide-y divide-cobalt-100 text-cobalt-900 font-mono text-[11px]">
                           {parsedPreview.candidates.slice(0, 10).map((c, i) => (
-                            <tr key={i} className="hover:bg-slate-900/50">
-                              <td className="py-2 px-3 text-slate-500">{i + 1}</td>
-                              <td className="py-2 px-3 text-cyan-300 font-semibold">{c.barcodeNumber}</td>
-                              <td className="py-2 px-3 text-white font-sans font-medium">{c.applicantName || c.name}</td>
-                              <td className="py-2 px-3 text-slate-300">{c.admissionDate || c.reportingDate || 'N/A'}</td>
-                              <td className="py-2 px-3 text-cyan-400 font-bold">{c.percentage}%</td>
+                            <tr key={i} className="hover:bg-cobalt-50/70">
+                              <td className="py-2 px-3 text-cobalt-700 tabular-nums">{i + 1}</td>
+                              <td className="py-2 px-3 text-cobalt-950 font-bold">{c.barcodeNumber}</td>
+                              <td className="py-2 px-3 text-cobalt-950 font-sans font-semibold">{c.applicantName || c.name}</td>
+                              <td className="py-2 px-3 text-cobalt-800">{c.admissionDate || c.reportingDate || 'N/A'}</td>
+                              <td className="py-2 px-3 text-cobalt-950 font-bold tabular-nums">{c.percentage}%</td>
                               <td className="py-2 px-3">
-                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
+                                <span className="px-1.5 py-0.5 rounded bg-snow-200 border border-cobalt-200 text-cobalt-900 text-[10px]">
                                   {c.socialCategory || c.category || 'GEN'}
                                 </span>
                               </td>
                               <td className="py-2 px-3">
-                                <span className="px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30 text-[10px]">
+                                <span className="px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-950 text-[10px]">
                                   {c.selectionCategory || 'UR'}
                                 </span>
                               </td>
-                              <td className="py-2 px-3 text-slate-300">{c.mobileNumber || c.mobile}</td>
-                              <td className="py-2 px-3 text-slate-400 font-sans">{c.boardName || 'CHSE, Odisha'}</td>
-                              <td className="py-2 px-3 font-sans text-teal-300">{c.stream}</td>
-                              <td className="py-2 px-3 font-sans text-emerald-300">{c.majorSubject || c.subject}</td>
+                              <td className="py-2 px-3 text-cobalt-900">{c.mobileNumber || c.mobile}</td>
+                              <td className="py-2 px-3 text-cobalt-800 font-sans">{c.boardName || 'CHSE, Odisha'}</td>
+                              <td className="py-2 px-3 font-sans text-cobalt-950">{c.stream}</td>
+                              <td className="py-2 px-3 font-sans text-cobalt-900 font-semibold">{c.majorSubject || c.subject}</td>
                               <td className="py-2 px-3 font-sans">
-                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">
+                                <span className="px-1.5 py-0.5 rounded bg-snow-200 border border-cobalt-200 text-cobalt-900 text-[10px]">
                                   {c.status}
                                 </span>
                               </td>
@@ -901,7 +1205,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </table>
                     </div>
                     {parsedPreview.candidates.length > 10 && (
-                      <p className="text-[11px] text-slate-400 font-mono text-right">
+                      <p className="text-[11px] text-cobalt-800 font-mono text-right">
                         Showing first 10 of {parsedPreview.candidates.length} parsed candidates. All {parsedPreview.candidates.length} will be saved on confirmation.
                       </p>
                     )}
@@ -911,54 +1215,50 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
               {/* Section 2: Manual Candidate Entry Form */}
               {showManualForm && (
-                <form onSubmit={handleManualSubmit} className="bg-[#070b0e] border border-cyan-950/60 rounded-xl p-5 space-y-4 animate-fadeIn">
-                  <h3 className="text-sm font-bold text-white font-outfit flex items-center gap-2">
-                    <Plus className="w-4 h-4 text-cyan-400" />
+                <form onSubmit={handleManualSubmit} className="bg-snow-200 border border-cobalt-200 rounded-xl p-5 space-y-4">
+                  <h3 className="text-sm font-bold text-cobalt-950 font-outfit flex items-center gap-2">
+                    <Plus className="w-4 h-4 text-cobalt-600" />
                     <span>Add Individual Candidate to {targetRound.replace(/_/g, ' ').toUpperCase()} (10 Fields)</span>
                   </h3>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    {/* 1. Barcode No */}
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">1. Barcode Number *</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">1. Barcode Number *</label>
                       <input
                         type="text"
                         required
                         value={manualBarcode}
                         onChange={(e) => setManualBarcode(e.target.value)}
                         placeholder="e.g. 26D109495"
-                        className="w-full bg-[#0b1016] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white uppercase focus:outline-none focus:border-cyan-400 font-mono"
+                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 uppercase focus:outline-none focus:border-cobalt-600 font-mono"
                       />
                     </div>
 
-                    {/* 2. Applicant Name */}
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">2. Applicant Name *</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">2. Applicant Name *</label>
                       <input
                         type="text"
                         required
                         value={manualName}
                         onChange={(e) => setManualName(e.target.value)}
                         placeholder="Full applicant name"
-                        className="w-full bg-[#0b1016] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600"
                       />
                     </div>
 
-                    {/* 3. Admission Date */}
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">3. Admission Date *</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">3. Admission Date *</label>
                       <input
                         type="date"
                         required
                         value={manualAdmissionDate}
                         onChange={(e) => setManualAdmissionDate(e.target.value)}
-                        className="w-full bg-[#0b1016] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400 font-mono"
+                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
                       />
                     </div>
 
-                    {/* 4. Mark(%) */}
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">4. Mark(%) *</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">4. Mark(%) *</label>
                       <input
                         type="number"
                         step="0.01"
@@ -966,17 +1266,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         value={manualPercentage}
                         onChange={(e) => setManualPercentage(e.target.value)}
                         placeholder="85.50"
-                        className="w-full bg-[#0b1016] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400 font-mono"
+                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
                       />
                     </div>
 
-                    {/* 5. Social Category */}
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">5. Social Category</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">5. Social Category</label>
                       <select
                         value={manualSocialCategory}
                         onChange={(e) => setManualSocialCategory(e.target.value)}
-                        className="w-full bg-[#0b1016] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600"
                       >
                         <option value="GEN">GEN (General)</option>
                         <option value="SC">SC (Scheduled Caste)</option>
@@ -986,13 +1285,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </select>
                     </div>
 
-                    {/* 6. Selection Category */}
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">6. Selection Category</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">6. Selection Category</label>
                       <select
                         value={manualSelectionCategory}
                         onChange={(e) => setManualSelectionCategory(e.target.value)}
-                        className="w-full bg-[#0b1016] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600"
                       >
                         <option value="UR">UR (Unreserved)</option>
                         <option value="SC">SC</option>
@@ -1003,38 +1301,35 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </select>
                     </div>
 
-                    {/* 7. Mobile Number */}
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">7. Mobile Number *</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">7. Mobile Number *</label>
                       <input
                         type="tel"
                         required
                         value={manualMobile}
                         onChange={(e) => setManualMobile(e.target.value)}
                         placeholder="10-digit mobile"
-                        className="w-full bg-[#0b1016] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400 font-mono"
+                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
                       />
                     </div>
 
-                    {/* 8. Board Name */}
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">8. Board Name</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">8. Board Name</label>
                       <input
                         type="text"
                         value={manualBoardName}
                         onChange={(e) => setManualBoardName(e.target.value)}
                         placeholder="CHSE, Odisha / CBSE"
-                        className="w-full bg-[#0b1016] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600"
                       />
                     </div>
 
-                    {/* 9. Stream */}
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">9. Stream</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">9. Stream</label>
                       <select
                         value={manualStream}
                         onChange={(e) => setManualStream(e.target.value as StreamType)}
-                        className="w-full bg-[#0b1016] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600"
                       >
                         <option value="Science">Science</option>
                         <option value="Arts">Arts</option>
@@ -1043,36 +1338,33 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </select>
                     </div>
 
-                    {/* 10. Major Subject */}
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">10. Major Subject</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">10. Major Subject</label>
                       <input
                         type="text"
                         value={manualMajorSubject}
                         onChange={(e) => setManualMajorSubject(e.target.value)}
                         placeholder="Physics, Botany, etc."
-                        className="w-full bg-[#0b1016] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600"
                       />
                     </div>
 
-                    {/* Rank */}
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">Merit Rank</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">Merit Rank</label>
                       <input
                         type="number"
                         value={manualRank}
                         onChange={(e) => setManualRank(e.target.value)}
-                        className="w-full bg-[#0b1016] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400 font-mono"
+                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
                       />
                     </div>
 
-                    {/* Status */}
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">Status</label>
+                      <label className="text-[11px] font-bold text-cobalt-900 block mb-1">Status</label>
                       <select
                         value={manualStatus}
                         onChange={(e) => setManualStatus(e.target.value as CandidateStatus)}
-                        className="w-full bg-[#0b1016] border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                        className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600"
                       >
                         <option value="Selected">Selected</option>
                         <option value="Provisionally Admitted">Provisionally Admitted</option>
@@ -1087,14 +1379,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowManualForm(false)}
-                      className="px-3 py-1.5 text-xs text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                      className="px-4 py-2 text-xs font-semibold text-snow-50 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 rounded-lg cursor-pointer"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
                       disabled={isSaving}
-                      className="px-4 py-2 text-xs font-semibold text-[#070b0e] bg-cyan-400 hover:bg-cyan-300 rounded-lg transition-all cursor-pointer"
+                      className="px-4 py-2 text-xs font-bold text-cobalt-950 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 rounded-lg transition-colors cursor-pointer shadow-sm"
                     >
                       Save Candidate
                     </button>
@@ -1106,24 +1398,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               <div className="space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <h3 className="text-sm font-bold text-white font-outfit flex items-center gap-2">
-                      <Layers className="w-4 h-4 text-cyan-400" />
+                    <h3 className="text-sm font-bold text-cobalt-950 font-outfit flex items-center gap-2">
+                      <Layers className="w-4 h-4 text-cobalt-600" />
                       <span>Existing Portal Records ({records.length} Total)</span>
                     </h3>
-                    <p className="text-xs text-slate-400">
+                    <p className="text-xs text-cobalt-800">
                       Manage candidate verification statuses, view all 10 admission fields, or export back to Excel.
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+                      <Search className="w-3.5 h-3.5 text-cobalt-600 absolute left-2.5 top-2.5" />
                       <input
                         type="text"
                         value={adminSearch}
                         onChange={(e) => setAdminSearch(e.target.value)}
                         placeholder="Filter records..."
-                        className="bg-[#070b0e] border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400 w-44"
+                        className="bg-snow-200 border border-cobalt-200 rounded-lg pl-8 pr-3 py-1.5 text-xs text-cobalt-950 placeholder-cobalt-500 focus:outline-none focus:border-cobalt-600 w-44"
                       />
                     </div>
                     {onCleanDuplicates && (
@@ -1131,37 +1423,52 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         type="button"
                         onClick={handleTriggerCleanDuplicates}
                         disabled={isCleaningDuplicates}
-                        className="px-2.5 py-1.5 text-xs text-amber-300 hover:text-white bg-amber-950/60 border border-amber-500/40 hover:bg-amber-900/60 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                        className="px-3 py-1.5 text-xs text-snow-50 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 rounded-lg font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                         title="Scan and remove any duplicate student records from database"
                       >
-                        {isCleaningDuplicates ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5 text-amber-400" />}
+                        {isCleaningDuplicates ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-acid-400" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5 text-acid-400" />
+                        )}
                         <span>{isCleaningDuplicates ? 'Deduplicating...' : 'Clean Duplicates'}</span>
                       </button>
                     )}
                     {records.length > 0 && (
                       <button
                         onClick={() => exportCandidatesToExcel(records, 'Panchayat_College_Merit_Records.xlsx')}
-                        className="px-2.5 py-1.5 text-xs text-cyan-300 hover:text-white bg-cyan-950/70 border border-cyan-500/40 rounded-lg flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                        className="px-3 py-1.5 text-xs text-cobalt-950 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 rounded-lg font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shrink-0 shadow-xs"
                         title="Export all candidates with 10 fields to Excel"
                       >
-                        <Download className="w-3.5 h-3.5 text-cyan-400" />
+                        <Download className="w-3.5 h-3.5 text-cobalt-950" />
                         <span className="hidden sm:inline">Export Excel</span>
+                      </button>
+                    )}
+                    {onClearDatabase && (
+                      <button
+                        type="button"
+                        onClick={onClearDatabase}
+                        className="px-3 py-1.5 text-xs text-snow-50 bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-rose-600 hover:to-rose-700 rounded-lg font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                        title="Permanently clear all student records from database and local storage"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 text-snow-50" />
+                        <span className="hidden sm:inline">Clear All Database</span>
                       </button>
                     )}
                     <button
                       onClick={onResetSeedData}
-                      className="px-2.5 py-1.5 text-xs text-slate-400 hover:text-cyan-400 bg-slate-900 border border-slate-800 rounded-lg flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                      className="px-3 py-1.5 text-xs text-snow-50 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 rounded-lg font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shrink-0"
                       title="Reload official Panchayat College demo data"
                     >
-                      <RefreshCw className="w-3.5 h-3.5" />
+                      <RefreshCw className="w-3.5 h-3.5 text-acid-400" />
                       <span className="hidden sm:inline">Reset Seed</span>
                     </button>
                   </div>
                 </div>
 
-                <div className="bg-[#070b0e] border border-cyan-950/40 rounded-xl overflow-hidden max-h-72 overflow-y-auto">
+                <div className="bg-snow-50 border border-cobalt-200 rounded-xl overflow-hidden max-h-72 overflow-y-auto">
                   <table className="w-full text-left text-xs whitespace-nowrap">
-                    <thead className="bg-[#05080b] text-slate-400 sticky top-0 border-b border-slate-800 text-[11px]">
+                    <thead className="bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 text-snow-50 sticky top-0 text-[11px] font-bold">
                       <tr>
                         <th className="py-2.5 px-3">Barcode No</th>
                         <th className="py-2.5 px-3">Applicant Name</th>
@@ -1176,34 +1483,35 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <th className="py-2.5 px-3 text-right">Action</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                    <tbody className="divide-y divide-cobalt-100 text-cobalt-900">
                       {filteredAdminRecords.slice(0, 50).map((r) => (
-                        <tr key={r.id} className="hover:bg-slate-900/60">
-                          <td className="py-2 px-3 font-mono text-cyan-300 font-semibold">{r.barcodeNumber}</td>
-                          <td className="py-2 px-3 font-medium text-white">{r.applicantName || r.name}</td>
-                          <td className="py-2 px-3 font-mono text-slate-400 text-[11px]">{r.admissionDate || r.reportingDate || 'N/A'}</td>
-                          <td className="py-2 px-3 font-mono text-cyan-400 font-semibold">{r.percentage}%</td>
+                        <tr key={r.id} className="hover:bg-cobalt-50/70">
+                          <td className="py-2 px-3 font-mono text-cobalt-950 font-bold">{r.barcodeNumber}</td>
+                          <td className="py-2 px-3 font-semibold text-cobalt-950">{r.applicantName || r.name}</td>
+                          <td className="py-2 px-3 font-mono text-cobalt-800 text-[11px]">{r.admissionDate || r.reportingDate || 'N/A'}</td>
+                          <td className="py-2 px-3 font-mono text-cobalt-950 font-bold tabular-nums">{r.percentage}%</td>
                           <td className="py-2 px-3">
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 mr-1">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-snow-200 border border-cobalt-200 text-cobalt-900 mr-1">
                               {r.socialCategory || r.category || 'GEN'}
                             </span>
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/30">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-cobalt-50 text-cobalt-950 border border-cobalt-200">
                               {r.selectionCategory || 'UR'}
                             </span>
                           </td>
-                          <td className="py-2 px-3 font-mono text-slate-400 text-[11px]">{r.mobileNumber || r.mobile}</td>
-                          <td className="py-2 px-3 text-slate-400 text-[11px]">{r.boardName || 'CHSE, Odisha'}</td>
+                          <td className="py-2 px-3 font-mono text-cobalt-800 text-[11px]">{r.mobileNumber || r.mobile}</td>
+                          <td className="py-2 px-3 text-cobalt-800 text-[11px]">{r.boardName || 'CHSE, Odisha'}</td>
                           <td className="py-2 px-3 text-[11px]">
-                            <span className="text-teal-300">{r.stream}</span> - <span className="text-emerald-300">{r.majorSubject || r.subject}</span>
+                            <span className="text-cobalt-950 font-semibold">{r.stream}</span> -{' '}
+                            <span className="text-cobalt-800">{r.majorSubject || r.subject}</span>
                           </td>
-                          <td className="py-2 px-3 text-[11px] font-mono text-slate-400">
+                          <td className="py-2 px-3 text-[11px] font-mono text-cobalt-800">
                             {r.roundType.replace(/_/g, ' ')}
                           </td>
                           <td className="py-2 px-3">
                             <select
                               value={r.status}
                               onChange={(e) => onUpdateRecord({ ...r, status: e.target.value as CandidateStatus })}
-                              className="bg-[#0b1016] border border-slate-800 rounded px-2 py-0.5 text-[11px] text-cyan-300 focus:outline-none"
+                              className="bg-snow-200 border border-cobalt-200 rounded px-2 py-0.5 text-[11px] text-cobalt-950 font-semibold focus:outline-none"
                             >
                               <option value="Selected">Selected</option>
                               <option value="Admission Confirmed">Admission Confirmed</option>
@@ -1218,10 +1526,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <td className="py-2 px-3 text-right">
                             <button
                               onClick={() => onDeleteRecord(r.id)}
-                              className="text-slate-500 hover:text-red-400 p-1 rounded transition-colors cursor-pointer"
+                              className="p-1.5 rounded-lg bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-rose-600 hover:to-rose-700 text-snow-50 transition-colors cursor-pointer"
                               title="Delete candidate"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="w-3.5 h-3.5 text-snow-50" />
                             </button>
                           </td>
                         </tr>
@@ -1232,34 +1540,36 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               </div>
             </>
           )}
-
         </div>
 
         {/* Edit Officer Modal Dialog */}
         {editingOfficer && (
-          <div className="fixed inset-0 z-60 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn">
-            <div className="bg-[#0b1016] border border-cyan-800/80 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
-              <div className="p-4 border-b border-cyan-950/50 flex items-center justify-between bg-[#070b0e]">
+          <div className="fixed inset-0 z-60 bg-cobalt-950/65 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-snow-50 border border-cobalt-200 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
+              <div className="p-4 border-b border-cobalt-500/30 flex items-center justify-between bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 text-snow-50">
                 <div className="flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-cyan-400" />
-                  <h3 className="text-sm font-bold text-white font-outfit">
+                  <KeyRound className="w-4 h-4 text-acid-400" />
+                  <h3 className="text-sm font-bold text-snow-50 font-outfit">
                     Edit OIC Login Credentials
                   </h3>
                 </div>
-                <button onClick={() => setEditingOfficer(null)} className="text-slate-400 hover:text-white">
+                <button
+                  onClick={() => setEditingOfficer(null)}
+                  className="p-1.5 bg-cobalt-900/70 hover:bg-acid-400 hover:text-cobalt-950 text-snow-50 rounded-lg cursor-pointer transition-colors"
+                >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
               <form onSubmit={handleSaveEditedOfficer} className="p-5 space-y-3.5 text-xs">
                 <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                  <label className="text-[11px] font-bold text-cobalt-900 block mb-1">
                     Officer Role Assignment *
                   </label>
                   <select
                     value={formRole}
                     onChange={(e) => setFormRole(e.target.value as OfficerRole)}
-                    className="w-full bg-[#070b0e] border border-slate-800 rounded-lg px-3 py-2 text-white font-semibold focus:outline-none focus:border-cyan-400"
+                    className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 font-semibold focus:outline-none focus:border-cobalt-600"
                   >
                     <option value="Verifying Officer">Verifying Officer (Document Verification Desk)</option>
                     <option value="OIC reporting">OIC reporting (Physical Reporting & Token Desk)</option>
@@ -1269,7 +1579,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                  <label className="text-[11px] font-bold text-cobalt-900 block mb-1">
                     Officer In-Charge Name *
                   </label>
                   <input
@@ -1278,12 +1588,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     value={formOfficerName}
                     onChange={(e) => setFormOfficerName(e.target.value)}
                     placeholder="e.g. Dr. S. K. Dash"
-                    className="w-full bg-[#070b0e] border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-cyan-400"
+                    className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 focus:outline-none focus:border-cobalt-600"
                   />
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                  <label className="text-[11px] font-bold text-cobalt-900 block mb-1">
                     Staff Login ID / Email *
                   </label>
                   <input
@@ -1292,15 +1602,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     value={formLoginId}
                     onChange={(e) => setFormLoginId(e.target.value)}
                     placeholder="oic.reporting1@panchayatcollege.ac.in"
-                    className="w-full bg-[#070b0e] border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-400"
+                    className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 font-mono focus:outline-none focus:border-cobalt-600"
                   />
-                  <span className="text-[10px] text-slate-500 mt-0.5 block">
+                  <span className="text-[10px] text-cobalt-700 mt-0.5 block">
                     Officer can login using this full email or short username ({formLoginId.split('@')[0]})
                   </span>
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                  <label className="text-[11px] font-bold text-cobalt-900 block mb-1">
                     Security Password *
                   </label>
                   <input
@@ -1309,12 +1619,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     value={formPassword}
                     onChange={(e) => setFormPassword(e.target.value)}
                     placeholder="Enter security password"
-                    className="w-full bg-[#070b0e] border border-slate-800 rounded-lg px-3 py-2 text-cyan-300 font-mono font-semibold focus:outline-none focus:border-cyan-400"
+                    className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 font-mono font-semibold focus:outline-none focus:border-cobalt-600"
                   />
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                  <label className="text-[11px] font-bold text-cobalt-900 block mb-1">
                     Desk / Counter Designation
                   </label>
                   <input
@@ -1322,23 +1632,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     value={formDesk}
                     onChange={(e) => setFormDesk(e.target.value)}
                     placeholder="e.g. OIC Reporting Desk-1 (Science Block)"
-                    className="w-full bg-[#070b0e] border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-cyan-400"
+                    className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 focus:outline-none focus:border-cobalt-600"
                   />
                 </div>
 
-                <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <div className="flex justify-end gap-2 pt-2 border-t border-cobalt-200">
                   <button
                     type="button"
                     onClick={() => setEditingOfficer(null)}
-                    className="px-3 py-1.5 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+                    className="px-4 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 rounded-lg font-semibold cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 bg-gradient-to-r from-cyan-400 to-teal-400 hover:from-cyan-300 hover:to-teal-300 text-slate-950 font-bold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer shadow-[0_0_12px_rgba(6,182,212,0.3)]"
+                    className="px-4 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm"
                   >
-                    <Save className="w-3.5 h-3.5" />
+                    <Save className="w-3.5 h-3.5 text-cobalt-950" />
                     <span>Save Credentials</span>
                   </button>
                 </div>
@@ -1348,18 +1658,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         )}
 
         {/* Footer */}
-        <div className="p-4 border-t border-cyan-950/50 bg-[#070b0e] flex items-center justify-between text-xs text-slate-400">
-          <span>Panchayat College Bargarh · Admission Committee Central Control</span>
+        <div className="p-4 border-t border-cobalt-200 bg-snow-200 flex items-center justify-between text-xs text-cobalt-800">
+          <span className="font-medium">Panchayat College, Baragada · Admission Committee Central Control</span>
           {onClose && (
             <button
               onClick={onClose}
-              className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg font-medium transition-colors cursor-pointer"
+              className="px-4 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 rounded-lg font-semibold transition-colors cursor-pointer"
             >
               Return to Home
             </button>
           )}
         </div>
-
       </div>
     </div>
   );
