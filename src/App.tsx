@@ -23,7 +23,13 @@ import {
 } from './firebase';
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
 import { MeritRecord, VacancySeat, DocumentItem, AdmissionNotice } from './types/admission';
-import { INITIAL_MERIT_RECORDS, VACANCY_DATA } from './data/seedData';
+import {
+  INITIAL_MERIT_RECORDS,
+  VACANCY_DATA,
+  SPOT_VACANCIES_STORAGE_KEY,
+  getVacancyDocId,
+  mergeVacanciesWithCatalog,
+} from './data/seedData';
 import { syncRecordsWithLedger, isMarkedReportedByOic, clearTokenLedger } from './utils/tokenManager';
 import { syncRecordMilestones } from './utils/milestoneManager';
 import { getRecordPhase, isSpotRoundType } from './utils/phaseRoundUtils';
@@ -96,7 +102,20 @@ export default function App() {
     }
     return syncRecordsWithLedger(INITIAL_MERIT_RECORDS).map((r) => syncRecordMilestones(r));
   });
-  const [vacancies] = useState<VacancySeat[]>(VACANCY_DATA);
+  const [vacancies, setVacancies] = useState<VacancySeat[]>(() => {
+    try {
+      const saved = localStorage.getItem(SPOT_VACANCIES_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return mergeVacanciesWithCatalog(parsed);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return VACANCY_DATA;
+  });
 
   // Admission Notices (synced with Firestore + localStorage fallback)
   const [admissionNotices, setAdmissionNotices] = useState<AdmissionNotice[]>(() => {
@@ -186,8 +205,10 @@ export default function App() {
     (currentUser && currentUser.email?.toLowerCase().includes('rollno') && currentUser.email?.endsWith('@panchayatcollege.ac.in'))
   );
 
-  // Total count of applicants marked reported in OIC reporting console for badge indicator
-  const reportingApplicantsCount = meritRecords.filter(isMarkedReportedByOic).length;
+  // Total count of applicants marked reported in OIC reporting console for Verification Console badge indicator
+  const reportingApplicantsCount = meritRecords.filter(
+    (r) => isMarkedReportedByOic(r) && !isSpotRoundType(r.roundType)
+  ).length;
 
   // Total count of candidates in OIC Spot Reporting Console
   const spotReportingCount = meritRecords.filter((r) => isSpotRoundType(r.roundType)).length;
@@ -470,6 +491,35 @@ export default function App() {
     }
   }, []);
 
+  // Firestore sync for subject-wise spot seat vacancies (bounded to 100 subjects)
+  useEffect(() => {
+    try {
+      const vacanciesQuery = query(collection(db, 'spot_vacancies'), limit(100));
+      const unsubscribe = onSnapshot(
+        vacanciesQuery,
+        (snapshot) => {
+          const loaded = snapshot.docs.map((d) => ({
+            ...(d.data() as VacancySeat),
+            id: d.id,
+          }));
+          const merged = mergeVacanciesWithCatalog(loaded);
+          setVacancies(merged);
+          try {
+            localStorage.setItem(SPOT_VACANCIES_STORAGE_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+        },
+        (error) => {
+          console.warn('Spot vacancies listener notice:', error.message);
+        }
+      );
+      return () => unsubscribe();
+    } catch (err) {
+      console.warn('Failed to attach spot vacancies listener:', err);
+    }
+  }, []);
+
   // Admin: Add or import records from Excel (deduplicated for Selection Rounds; keeps duplicates for Spot Reporting)
   const handleAddRecords = async (newRecords: MeritRecord[], replaceExisting = false) => {
     if (!newRecords || newRecords.length === 0) return;
@@ -692,6 +742,84 @@ export default function App() {
       });
     } catch (error) {
       console.warn('Firestore roll counters save warning:', error);
+      throw error;
+    }
+  };
+
+  // Admin: Persist subject-wise spot seat vacancies to Firestore & localStorage
+  const handleSaveVacancies = async (changedVacancies: VacancySeat[]) => {
+    if (!changedVacancies || changedVacancies.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    const updatedBy = (
+      adminSession?.name ||
+      currentUser?.displayName ||
+      currentUser?.email ||
+      'Admission Admin'
+    ).slice(0, 128);
+
+    const sanitizedList: VacancySeat[] = changedVacancies
+      .map((item) => {
+        const cleanSubject = (item.subject || '').trim().slice(0, 160);
+        if (!cleanSubject) return null;
+        const docId = (item.id && /^[a-zA-Z0-9_\-]+$/.test(item.id)
+          ? item.id
+          : getVacancyDocId(cleanSubject)
+        ).slice(0, 128);
+        const validStream =
+          item.stream === 'Science' ||
+          item.stream === 'Arts' ||
+          item.stream === 'Commerce' ||
+          item.stream === 'Self-Financing'
+            ? item.stream
+            : 'Science';
+        const safeVacant = Math.max(0, Math.min(9999, Math.floor(Number(item.vacantSeats) || 0)));
+        const safeTotal = Math.max(
+          safeVacant,
+          Math.min(9999, Math.floor(Number(item.totalSeats) || safeVacant))
+        );
+        const safeAdmitted = Math.max(0, Math.min(9999, Math.floor(Number(item.admittedSeats) || 0)));
+        const safeCutoff = Math.max(0, Math.min(100, Number(item.cutoffPercentage) || 0));
+
+        return {
+          id: docId,
+          stream: validStream,
+          subject: cleanSubject,
+          totalSeats: safeTotal,
+          admittedSeats: safeAdmitted,
+          vacantSeats: safeVacant,
+          cutoffPercentage: safeCutoff,
+          updatedAt: nowIso,
+          updatedBy,
+        } as VacancySeat;
+      })
+      .filter((x): x is VacancySeat => x !== null);
+
+    if (sanitizedList.length === 0) return;
+
+    setVacancies((prev) => {
+      const byId = new Map(prev.map((v) => [v.id || getVacancyDocId(v.subject), v]));
+      sanitizedList.forEach((u) => {
+        byId.set(u.id!, u);
+      });
+      const next = mergeVacanciesWithCatalog(Array.from(byId.values()));
+      try {
+        localStorage.setItem(SPOT_VACANCIES_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+
+    try {
+      const batch = writeBatch(db);
+      sanitizedList.forEach((item) => {
+        const docRef = doc(db, 'spot_vacancies', item.id!);
+        batch.set(docRef, item, { merge: true });
+      });
+      await batch.commit();
+    } catch (error) {
+      console.warn('Firestore spot vacancies save warning:', error);
       throw error;
     }
   };
@@ -1028,8 +1156,10 @@ export default function App() {
             <SpotWaitingRoundsView
               records={meritRecords}
               vacancies={vacancies}
+              isAdmin={isAdmin}
               canEdit={canAccessOicSpotReporting}
               onUpdateRecord={handleUpdateRecord}
+              onSaveVacancies={handleSaveVacancies}
               onOpenAdmin={() => setActiveTab('admin')}
             />
           </div>

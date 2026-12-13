@@ -47,6 +47,8 @@ export interface MeritRecord {
   name: string;               // Candidate Name (compatibility)
   admissionDate?: string;      // 3. Admission Date
   percentage: number;          // 4. Mark(%)
+  maxMarks?: number;           // Optional Max Marks (e.g. 600 for CHSE, 500 for CBSE)
+  marksSecured?: number;       // Optional Marks Secured
   socialCategory?: string;     // 5. Social Category (GEN, SC, ST, OBC, SEBC)
   selectionCategory?: string;  // 6. Selection Category (UR, SC, ST, ESM, PWD)
   mobileNumber?: string;       // 7. Mobile Number
@@ -116,12 +118,15 @@ export interface StudentApplication {
 }
 
 export interface VacancySeat {
+  id?: string;
   stream: StreamType;
   subject: string;
   totalSeats: number;
   admittedSeats: number;
   vacantSeats: number;
   cutoffPercentage: number;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export type NoticeCategory =

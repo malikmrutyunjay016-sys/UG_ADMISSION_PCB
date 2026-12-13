@@ -129,7 +129,7 @@ export function parseExcelFile(
           let count = 0;
           for (const cell of rowArr) {
             const s = String(cell).toLowerCase().trim();
-            if (/(barcode|caf|applicant|student|candidate|name|mark|percent|percentage|social|caste|selection|mobile|phone|board|stream|subject|honours|hons|quota|rank|wait|waiting|wl|spot)/i.test(s)) {
+            if (/(barcode|caf|applicant|student|candidate|name|mark|max|maximum|secure|secured|percent|percentage|social|caste|selection|mobile|phone|board|stream|subject|honours|hons|quota|rank|wait|waiting|wl|spot)/i.test(s)) {
               count++;
             }
           }
@@ -219,8 +219,64 @@ export function parseExcelFile(
             'reportingdate', 'date', 'allotmentdate', 'admission_date', 'reporting_date'
           );
 
-          // 4. Mark(%) - Prioritize columns with '%' or 'percent'
-          let rawPercentage = '';
+          // Optional Maximum Mark & Secure Mark (imported for Spot Reporting & SAMS sheets)
+          let rawMaxMarks: any = '';
+          const maxMarkExactKeys = [
+            'maximummark', 'maximummarks', 'maxmark', 'maxmarks',
+            'fullmark', 'fullmarks', 'totalmark', 'totalmarks', 'outof', 'maxm'
+          ];
+          for (const key of maxMarkExactKeys) {
+            if (normalizedRow[key] !== undefined && normalizedRow[key] !== null && String(normalizedRow[key]).trim() !== '') {
+              rawMaxMarks = normalizedRow[key];
+              break;
+            }
+          }
+          if (rawMaxMarks === '') {
+            for (const [k, v] of Object.entries(row)) {
+              if (
+                /(max(imum)?[\s._-]*marks?|full[\s._-]*marks?|total[\s._-]*marks?|out[\s._-]*of)/i.test(k) &&
+                !/(%|percent|pct|secure|obtain)/i.test(k) &&
+                v !== undefined && v !== null && String(v).trim() !== ''
+              ) {
+                rawMaxMarks = v;
+                break;
+              }
+            }
+          }
+
+          let rawMarksSecured: any = '';
+          const secureMarkExactKeys = [
+            'securemark', 'securemarks', 'securedmark', 'securedmarks',
+            'marksecured', 'markssecured', 'markobtained', 'marksobtained',
+            'obtainedmark', 'obtainedmarks', 'totalsecured', 'totalmarksecured',
+            'totalmarkssecured', 'secured', 'secure'
+          ];
+          for (const key of secureMarkExactKeys) {
+            if (normalizedRow[key] !== undefined && normalizedRow[key] !== null && String(normalizedRow[key]).trim() !== '') {
+              rawMarksSecured = normalizedRow[key];
+              break;
+            }
+          }
+          if (rawMarksSecured === '') {
+            for (const [k, v] of Object.entries(row)) {
+              if (
+                /(secure[d]?[\s._-]*marks?|marks?[\s._-]*secure[d]?|obtain(ed)?[\s._-]*marks?|marks?[\s._-]*obtain(ed)?|\bsecure[d]?\b)/i.test(k) &&
+                !/(%|percent|pct|max|full)/i.test(k) &&
+                v !== undefined && v !== null && String(v).trim() !== ''
+              ) {
+                rawMarksSecured = v;
+                break;
+              }
+            }
+          }
+
+          const parsedMaxMarks =
+            rawMaxMarks !== '' ? parseFloat(String(rawMaxMarks).replace(/[^0-9.]/g, '').trim()) : NaN;
+          const parsedMarksSecured =
+            rawMarksSecured !== '' ? parseFloat(String(rawMarksSecured).replace(/[^0-9.]/g, '').trim()) : NaN;
+
+          // 4. Mark(%) - Prioritize columns with '%' or 'percent' and exclude Maximum/Secure Mark columns
+          let rawPercentage: any = '';
           for (const [k, v] of Object.entries(row)) {
             if (/(%|percent|pct|percentage)/i.test(k) && v !== undefined && v !== null && String(v).trim() !== '') {
               rawPercentage = v;
@@ -228,11 +284,24 @@ export function parseExcelFile(
             }
           }
           if (!rawPercentage) {
-            rawPercentage = findField(
-              /(mark\s*\(?%?\)?|marks\s*\(?%?\)?|percentage|percent|pct|totalpct|marksobt|marksobtained|aggregate|aggregatepercentage|securedpercentage|markssecured)/i,
-              'mark', 'marks', 'markpct', 'markpercentage', 'markspercentage', 
-              'percentage', 'percent', 'pct', 'totalpct', 'marksobt', 'marksobtained'
-            );
+            for (const key of ['markpct', 'markpercentage', 'markspercentage', 'percentage', 'percent', 'pct', 'totalpct', 'aggregate', 'aggregatepercentage', 'mark', 'marks']) {
+              if (normalizedRow[key] !== undefined && normalizedRow[key] !== null && String(normalizedRow[key]).trim() !== '') {
+                rawPercentage = normalizedRow[key];
+                break;
+              }
+            }
+          }
+          if (!rawPercentage) {
+            for (const [k, v] of Object.entries(row)) {
+              if (
+                /(mark\s*\(?%?\)?|marks\s*\(?%?\)?|percentage|percent|pct|aggregate)/i.test(k) &&
+                !/(max|maximum|full|secure|secured|obtain|out[\s._-]*of)/i.test(k) &&
+                v !== undefined && v !== null && String(v).trim() !== ''
+              ) {
+                rawPercentage = v;
+                break;
+              }
+            }
           }
 
           // 5. Social Category (GEN, SC, ST, OBC, SEBC)
@@ -341,7 +410,20 @@ export function parseExcelFile(
           }
 
           const cleanAdmissionDate = parseExcelDate(rawAdmissionDate) || new Date().toISOString().split('T')[0];
-          const cleanPercentage = parseExcelPercentage(rawPercentage) || (75.0 + Math.round(Math.random() * 200) / 10);
+          const computedPercentageFromMarks =
+            !Number.isNaN(parsedMaxMarks) &&
+            parsedMaxMarks > 0 &&
+            !Number.isNaN(parsedMarksSecured) &&
+            parsedMarksSecured >= 0
+              ? Number(((parsedMarksSecured / parsedMaxMarks) * 100).toFixed(2))
+              : 0;
+          const parsedPctVal = parseExcelPercentage(rawPercentage);
+          const cleanPercentage =
+            parsedPctVal > 0
+              ? parsedPctVal
+              : computedPercentageFromMarks > 0
+              ? computedPercentageFromMarks
+              : (75.0 + Math.round(Math.random() * 200) / 10);
           
           const cleanSocialCategory = rawSocialCategory ? String(rawSocialCategory).trim().toUpperCase() : 'GEN';
           const cleanSelectionCategory = rawSelectionCategory ? String(rawSelectionCategory).trim().toUpperCase() : (cleanSocialCategory === 'GEN' ? 'UR' : cleanSocialCategory);
@@ -403,6 +485,8 @@ export function parseExcelFile(
             name: cleanApplicantName,
             admissionDate: cleanAdmissionDate,
             percentage: cleanPercentage,
+            ...(!Number.isNaN(parsedMaxMarks) && parsedMaxMarks > 0 ? { maxMarks: parsedMaxMarks } : {}),
+            ...(!Number.isNaN(parsedMarksSecured) && parsedMarksSecured >= 0 ? { marksSecured: parsedMarksSecured } : {}),
             socialCategory: cleanSocialCategory,
             selectionCategory: cleanSelectionCategory,
             mobileNumber: cleanMobile,
@@ -470,6 +554,8 @@ export function exportCandidatesToExcel(
 
     if (isSpotExport) {
       baseRow['Waiting Rank'] = c.waitingRank || (c.rank ? `#${c.rank}` : '-');
+      baseRow['Maximum Mark'] = typeof c.maxMarks === 'number' && c.maxMarks > 0 ? c.maxMarks : '';
+      baseRow['Secure Mark'] = typeof c.marksSecured === 'number' && c.marksSecured >= 0 ? c.marksSecured : '';
       baseRow['Mark(%)'] = c.percentage;
       baseRow['Social Category'] = c.socialCategory || c.category || 'GEN';
     } else {
@@ -511,6 +597,8 @@ export function downloadSampleTemplate(roundName: string = 'Selection_Round') {
         'Barcode No': '26D497891',
         'Applicant Name': 'KRITIKA DASH',
         'Waiting Rank': 1,
+        'Maximum Mark': 600,
+        'Secure Mark': 490,
         'Mark(%)': 81.67,
         'Social Category': 'OBC',
         'Mobile Number': '9692314811',
@@ -523,6 +611,8 @@ export function downloadSampleTemplate(roundName: string = 'Selection_Round') {
         'Barcode No': '26D553951',
         'Applicant Name': 'RITIK BEHERA',
         'Waiting Rank': 2,
+        'Maximum Mark': 600,
+        'Secure Mark': 462,
         'Mark(%)': 77.00,
         'Social Category': 'SEBC',
         'Mobile Number': '8457073602',

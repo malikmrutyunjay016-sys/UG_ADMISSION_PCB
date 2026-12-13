@@ -136,6 +136,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [manualBoardName, setManualBoardName] = useState('CHSE, Odisha');
   const [manualStream, setManualStream] = useState<StreamType>('Science');
   const [manualMajorSubject, setManualMajorSubject] = useState('Physics');
+  const [manualMaxMarks, setManualMaxMarks] = useState('600');
+  const [manualMarksSecured, setManualMarksSecured] = useState('');
   const [manualPercentage, setManualPercentage] = useState('85.5');
   const [manualSocialCategory, setManualSocialCategory] = useState('GEN');
   const [manualSelectionCategory, setManualSelectionCategory] = useState('UR');
@@ -359,13 +361,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       return;
     }
 
+    const parsedManualMax = parseFloat(manualMaxMarks);
+    const parsedManualSecured = parseFloat(manualMarksSecured);
+    const parsedManualPct = parseFloat(manualPercentage);
+    const effectiveManualPct =
+      !Number.isNaN(parsedManualPct)
+        ? parsedManualPct
+        : !Number.isNaN(parsedManualMax) && parsedManualMax > 0 && !Number.isNaN(parsedManualSecured) && parsedManualSecured >= 0
+        ? Number(((parsedManualSecured / parsedManualMax) * 100).toFixed(2))
+        : 80.0;
+
     const newCandidate: MeritRecord = {
       id: `manual_${manualBarcode.trim()}_${Date.now()}`,
       barcodeNumber: manualBarcode.trim().toUpperCase(),
       applicantName: manualName.trim(),
       name: manualName.trim(),
       admissionDate: manualAdmissionDate.trim() || new Date().toISOString().split('T')[0],
-      percentage: parseFloat(manualPercentage) || 80.0,
+      percentage: effectiveManualPct,
+      ...(!Number.isNaN(parsedManualMax) && parsedManualMax > 0 ? { maxMarks: parsedManualMax } : {}),
+      ...(!Number.isNaN(parsedManualSecured) && parsedManualSecured >= 0 ? { marksSecured: parsedManualSecured } : {}),
       socialCategory: manualSocialCategory.toUpperCase(),
       selectionCategory: manualSelectionCategory.toUpperCase(),
       mobileNumber: manualMobile.trim() || '9800000000',
@@ -1191,6 +1205,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           Automatically imports and maps: <strong className="text-cobalt-950">Barcode No</strong>,{' '}
                           <strong className="text-cobalt-950">Applicant Name</strong>,{' '}
                           <strong className="text-cobalt-950">Waiting Rank</strong>,{' '}
+                          <strong className="text-cobalt-950">Maximum Mark</strong>,{' '}
+                          <strong className="text-cobalt-950">Secure Mark</strong>,{' '}
                           <strong className="text-cobalt-950">Mark(%)</strong>,{' '}
                           <strong className="text-cobalt-950">Social Category</strong>,{' '}
                           <strong className="text-cobalt-950">Mobile Number</strong>,{' '}
@@ -1215,12 +1231,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             '1. Barcode No',
                             '2. Applicant Name',
                             '3. Waiting Rank',
-                            '4. Mark(%)',
-                            '5. Social Category',
-                            '6. Mobile Number',
-                            '7. Board Name',
-                            '8. Stream',
-                            '9. Major Subject',
+                            '4. Maximum Mark',
+                            '5. Secure Mark',
+                            '6. Mark(%)',
+                            '7. Social Category',
+                            '8. Mobile Number',
+                            '9. Board Name',
+                            '10. Stream',
+                            '11. Major Subject',
                           ]
                         : [
                             '1. Barcode No',
@@ -1517,6 +1535,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             <th className="py-2.5 px-3">
                               {targetSection === 'spot' ? 'Waiting Rank' : '3. Admission Date'}
                             </th>
+                            {targetSection === 'spot' && (
+                              <>
+                                <th className="py-2.5 px-3">Maximum Mark</th>
+                                <th className="py-2.5 px-3">Secure Mark</th>
+                              </>
+                            )}
                             <th className="py-2.5 px-3">4. Mark(%)</th>
                             <th className="py-2.5 px-3">
                               {targetSection === 'spot' ? 'Social Cat' : '5. Social Cat'}
@@ -1552,6 +1576,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   c.admissionDate || c.reportingDate || 'N/A'
                                 )}
                               </td>
+                              {targetSection === 'spot' && (
+                                <>
+                                  <td className="py-2 px-3 text-cobalt-900 font-bold tabular-nums">
+                                    {typeof c.maxMarks === 'number' && c.maxMarks > 0 ? c.maxMarks : '-'}
+                                  </td>
+                                  <td className="py-2 px-3 text-cobalt-900 font-bold tabular-nums">
+                                    {typeof c.marksSecured === 'number' && c.marksSecured >= 0 ? c.marksSecured : '-'}
+                                  </td>
+                                </>
+                              )}
                               <td className="py-2 px-3 text-cobalt-950 font-bold tabular-nums">{c.percentage}%</td>
                               <td className="py-2 px-3">
                                 <span className="px-1.5 py-0.5 rounded bg-snow-200 border border-cobalt-200 text-cobalt-900 text-[10px]">
@@ -1647,6 +1681,52 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
                         />
                       </div>
+                    )}
+
+                    {targetSection === 'spot' && (
+                      <>
+                        <div>
+                          <label className="text-[11px] font-bold text-cobalt-900 block mb-1">Maximum Mark</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={1}
+                            value={manualMaxMarks}
+                            onChange={(e) => {
+                              const nextMax = e.target.value;
+                              setManualMaxMarks(nextMax);
+                              const m = parseFloat(nextMax);
+                              const s = parseFloat(manualMarksSecured);
+                              if (!Number.isNaN(m) && m > 0 && !Number.isNaN(s) && s >= 0) {
+                                setManualPercentage(Number(((s / m) * 100).toFixed(2)).toString());
+                              }
+                            }}
+                            placeholder="e.g. 600"
+                            className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-[11px] font-bold text-cobalt-900 block mb-1">Secure Mark</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            value={manualMarksSecured}
+                            onChange={(e) => {
+                              const nextSec = e.target.value;
+                              setManualMarksSecured(nextSec);
+                              const m = parseFloat(manualMaxMarks);
+                              const s = parseFloat(nextSec);
+                              if (!Number.isNaN(m) && m > 0 && !Number.isNaN(s) && s >= 0) {
+                                setManualPercentage(Number(((s / m) * 100).toFixed(2)).toString());
+                              }
+                            }}
+                            placeholder="e.g. 480"
+                            className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-3 py-2 text-xs text-cobalt-950 focus:outline-none focus:border-cobalt-600 font-mono"
+                          />
+                        </div>
+                      </>
                     )}
 
                     <div>
@@ -1878,6 +1958,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         <th className="py-2.5 px-3">Barcode No</th>
                         <th className="py-2.5 px-3">Applicant Name</th>
                         <th className="py-2.5 px-3">Admission Date / Waiting Rank</th>
+                        <th className="py-2.5 px-3">Maximum Mark</th>
+                        <th className="py-2.5 px-3">Secure Mark</th>
                         <th className="py-2.5 px-3">Mark(%)</th>
                         <th className="py-2.5 px-3">Social / Selection</th>
                         <th className="py-2.5 px-3">Mobile Number</th>
@@ -1908,6 +1990,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             ) : (
                               r.admissionDate || r.reportingDate || 'N/A'
                             )}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-cobalt-900 font-semibold tabular-nums">
+                            {typeof r.maxMarks === 'number' && r.maxMarks > 0 ? r.maxMarks : '-'}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-cobalt-900 font-semibold tabular-nums">
+                            {typeof r.marksSecured === 'number' && r.marksSecured >= 0 ? r.marksSecured : '-'}
                           </td>
                           <td className="py-2 px-3 font-mono text-cobalt-950 font-bold tabular-nums">{r.percentage}%</td>
                           <td className="py-2 px-3">

@@ -95,6 +95,23 @@
         "updatedBy": { "type": "string", "maxLength": 128, "description": "Admin or officer name who last updated counters" }
       },
       "required": ["id", "streams", "updatedAt"]
+    },
+    "spotVacancy": {
+      "title": "SpotVacancy",
+      "description": "Subject-wise seat vacancy counts for Spot Reporting & Waiting Lists managed by Admin",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Sanitized vacancy document ID" },
+        "stream": { "type": "string", "enum": ["Science", "Arts", "Commerce", "Self-Financing"], "maxLength": 64, "description": "UG Academic stream" },
+        "subject": { "type": "string", "maxLength": 160, "description": "Honours / Major subject name" },
+        "totalSeats": { "type": "number", "description": "Total sanctioned seats" },
+        "admittedSeats": { "type": "number", "description": "Admitted seats" },
+        "vacantSeats": { "type": "number", "description": "Current spot vacant seats" },
+        "cutoffPercentage": { "type": "number", "description": "Optional cutoff percentage" },
+        "updatedAt": { "type": "string", "maxLength": 64, "description": "Last update timestamp ISO string" },
+        "updatedBy": { "type": "string", "maxLength": 128, "description": "Admin name who updated the vacancy" }
+      },
+      "required": ["id", "stream", "subject", "totalSeats", "admittedSeats", "vacantSeats", "cutoffPercentage", "updatedAt"]
     }
   },
   "firestore": {
@@ -117,6 +134,10 @@
     "/roll_number_settings/{settingId}": {
       "schema": { "$ref": "#/entities/rollNumberSettings" },
       "description": "Stream-wise last used roll number counters for OIC Roll Number Console"
+    },
+    "/spot_vacancies/{vacancyId}": {
+      "schema": { "$ref": "#/entities/spotVacancy" },
+      "description": "Subject-wise spot seat vacancies managed by Admin for Spot Reporting & Waiting Lists"
     }
   }
 }

@@ -92,6 +92,23 @@ service cloud.firestore {
         && (!('computer_science' in data.streams) || isValidStreamCounter(data.streams.computer_science));
     }
 
+    function isValidSpotVacancy(data) {
+      return data.keys().hasAll(['id', 'stream', 'subject', 'totalSeats', 'admittedSeats', 'vacantSeats', 'cutoffPercentage', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'stream', 'subject', 'totalSeats', 'admittedSeats',
+          'vacantSeats', 'cutoffPercentage', 'updatedAt', 'updatedBy'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.stream is string && data.stream in ['Science', 'Arts', 'Commerce', 'Self-Financing']
+        && data.subject is string && data.subject.size() > 0 && data.subject.size() <= 160
+        && data.totalSeats is number && data.totalSeats >= 0 && data.totalSeats <= 9999
+        && data.admittedSeats is number && data.admittedSeats >= 0 && data.admittedSeats <= 9999
+        && data.vacantSeats is number && data.vacantSeats >= 0 && data.vacantSeats <= 9999
+        && data.cutoffPercentage is number && data.cutoffPercentage >= 0 && data.cutoffPercentage <= 100
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
     // Admins registry
     match /admins/{adminId} {
       allow read: if isAdmin();
@@ -118,6 +135,14 @@ service cloud.firestore {
       allow list: if true;
       allow create, update: if isValidId(settingId) && isValidRollNumberSettings(incoming());
       allow delete: if isValidId(settingId);
+    }
+
+    // Subject-wise spot seat vacancies managed by Admin for Spot Reporting & Waiting Lists
+    match /spot_vacancies/{vacancyId} {
+      allow get: if isValidId(vacancyId);
+      allow list: if true;
+      allow create, update: if isValidId(vacancyId) && isValidSpotVacancy(incoming());
+      allow delete: if isValidId(vacancyId);
     }
 
     // Student Applications & Document Uploads

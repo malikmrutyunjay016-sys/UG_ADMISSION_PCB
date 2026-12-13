@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { MeritRecord } from '../types/admission';
 import { exportCandidatesToExcel } from '../utils/excelParser';
 import { isMarkedReportedByOic } from '../utils/tokenManager';
+import { isSpotRoundType } from '../utils/phaseRoundUtils';
 import { syncRecordMilestones } from '../utils/milestoneManager';
 import { AdminSession } from './AdminLoginModal';
 import {
@@ -118,7 +119,7 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
   };
 
   const reportingApplicants = useMemo(() => {
-    return records.filter(isMarkedReportedByOic);
+    return records.filter((r) => isMarkedReportedByOic(r) && !isSpotRoundType(r.roundType));
   }, [records]);
 
   const availableDates = useMemo(() => {

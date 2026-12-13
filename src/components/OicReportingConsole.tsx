@@ -647,6 +647,12 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
                       <th className="py-3 px-3 font-bold">
                         {isSpotConsole ? 'Waiting Rank' : '3. Admission Date'}
                       </th>
+                      {isSpotConsole && (
+                        <>
+                          <th className="py-3 px-3 font-bold">Maximum Mark</th>
+                          <th className="py-3 px-3 font-bold">Secure Mark</th>
+                        </>
+                      )}
                       <th className="py-3 px-3 font-bold">4. Mark(%)</th>
                       <th className="py-3 px-3 font-bold">
                         {isSpotConsole ? 'Social Category' : '5 & 6. Social / Selection Cat'}
@@ -709,6 +715,17 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
                               <div>{c.admissionDate || c.reportingDate || '-'}</div>
                             )}
                           </td>
+
+                          {isSpotConsole && (
+                            <>
+                              <td className="py-3 px-3 whitespace-nowrap font-mono font-bold text-cobalt-900 text-xs tabular-nums">
+                                {typeof c.maxMarks === 'number' && c.maxMarks > 0 ? c.maxMarks : '-'}
+                              </td>
+                              <td className="py-3 px-3 whitespace-nowrap font-mono font-bold text-cobalt-900 text-xs tabular-nums">
+                                {typeof c.marksSecured === 'number' && c.marksSecured >= 0 ? c.marksSecured : '-'}
+                              </td>
+                            </>
+                          )}
 
                           <td className="py-3 px-3 whitespace-nowrap">
                             <span className="font-mono font-bold text-cobalt-950 text-xs tabular-nums">
@@ -871,6 +888,26 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
                       : inspectingCandidate.admissionDate || inspectingCandidate.reportingDate || 'N/A'}
                   </p>
                 </div>
+                {isSpotConsole && (
+                  <>
+                    <div>
+                      <span className="text-[10px] text-cobalt-600 uppercase block font-bold">Maximum Mark</span>
+                      <p className="text-cobalt-950 font-bold tabular-nums">
+                        {typeof inspectingCandidate.maxMarks === 'number' && inspectingCandidate.maxMarks > 0
+                          ? inspectingCandidate.maxMarks
+                          : '-'}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-cobalt-600 uppercase block font-bold">Secure Mark</span>
+                      <p className="text-cobalt-950 font-bold tabular-nums">
+                        {typeof inspectingCandidate.marksSecured === 'number' && inspectingCandidate.marksSecured >= 0
+                          ? inspectingCandidate.marksSecured
+                          : '-'}
+                      </p>
+                    </div>
+                  </>
+                )}
                 <div>
                   <span className="text-[10px] text-cobalt-600 uppercase block font-bold">4. Mark(%)</span>
                   <p className="text-cobalt-950 font-bold tabular-nums">{inspectingCandidate.percentage}%</p>

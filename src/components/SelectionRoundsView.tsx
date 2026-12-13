@@ -1,10 +1,9 @@
 import React, { useState, useMemo } from 'react';
-import { MeritRecord, StreamType, RoundType, PhaseType } from '../types/admission';
+import { MeritRecord, StreamType, PhaseType } from '../types/admission';
 import { exportCandidatesToExcel } from '../utils/excelParser';
 import { buildTokenMap, getStandardDateKey, getRecordTimestamp, getTokenForCandidate } from '../utils/tokenManager';
 import {
   ADMISSION_PHASES,
-  SELECTION_ROUNDS,
   getRecordPhase,
   isSelectionRoundType,
 } from '../utils/phaseRoundUtils';
@@ -45,8 +44,7 @@ const cleanApplicantName = (name?: string) => {
 export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
   records,
 }) => {
-  const [selectedPhase, setSelectedPhase] = useState<PhaseType | 'All'>('All');
-  const [selectedRound, setSelectedRound] = useState<RoundType | 'All'>('All');
+  const [selectedPhase, setSelectedPhase] = useState<PhaseType>('phase_1');
   const [selectedStream, setSelectedStream] = useState<StreamType | 'All'>('All');
   const [selectedDate, setSelectedDate] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -54,14 +52,13 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
 
   const matchesPhaseAndRound = (r: MeritRecord) => {
     if (!isSelectionRoundType(r.roundType)) return false;
-    if (selectedPhase !== 'All' && getRecordPhase(r) !== selectedPhase) return false;
-    if (selectedRound !== 'All' && r.roundType !== selectedRound) return false;
+    if (getRecordPhase(r) !== selectedPhase) return false;
     return true;
   };
 
   const tokenMap = useMemo(() => {
-    return buildTokenMap(records, selectedRound === 'All' ? undefined : selectedRound);
-  }, [records, selectedRound]);
+    return buildTokenMap(records);
+  }, [records]);
 
   const availableDates = useMemo(() => {
     const dates = new Set<string>();
@@ -72,7 +69,7 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
       }
     });
     return Array.from(dates).sort().reverse();
-  }, [records, selectedPhase, selectedRound]);
+  }, [records, selectedPhase]);
 
   const matchesSearch = (r: MeritRecord) => {
     if (!searchQuery.trim()) return true;
@@ -122,7 +119,7 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
 
       return (a.barcodeNumber || a.id).localeCompare(b.barcodeNumber || b.id);
     });
-  }, [records, selectedPhase, selectedRound, selectedStream, selectedDate, searchQuery, tokenMap]);
+  }, [records, selectedPhase, selectedStream, selectedDate, searchQuery, tokenMap]);
 
   const verifiedCompletedRecords = useMemo(() => {
     const list = records.filter((r) => {
@@ -150,7 +147,7 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
 
       return (a.barcodeNumber || a.id).localeCompare(b.barcodeNumber || b.id);
     });
-  }, [records, selectedPhase, selectedRound, selectedStream, selectedDate, tokenMap]);
+  }, [records, selectedPhase, selectedStream, selectedDate, tokenMap]);
 
   const admissionCompletedRecords = useMemo(() => {
     const list = records.filter((r) => {
@@ -182,7 +179,7 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
 
       return (a.barcodeNumber || a.id).localeCompare(b.barcodeNumber || b.id);
     });
-  }, [records, selectedPhase, selectedRound, selectedStream, selectedDate, tokenMap]);
+  }, [records, selectedPhase, selectedStream, selectedDate, tokenMap]);
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -211,7 +208,7 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
             onClick={() =>
               exportCandidatesToExcel(
                 filteredRecords,
-                `Panchayat_College_${selectedPhase}_${selectedRound}_Selection_Status.xlsx`,
+                `Panchayat_College_${selectedPhase}_Selection_Status.xlsx`,
                 tokenMap
               )
             }
@@ -229,16 +226,6 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
           <div className="flex flex-wrap items-center gap-3">
             {/* Phase Selector Tabs */}
             <div className="flex items-center gap-1.5 p-1 bg-snow-200 rounded-lg border border-cobalt-200 flex-wrap">
-              <button
-                onClick={() => setSelectedPhase('All')}
-                className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  selectedPhase === 'All'
-                    ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
-                    : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
-                }`}
-              >
-                All Phases
-              </button>
               {ADMISSION_PHASES.map((p) => (
                 <button
                   key={p.id}
@@ -250,33 +237,6 @@ export const SelectionRoundsView: React.FC<SelectionRoundsViewProps> = ({
                   }`}
                 >
                   {p.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Round Selector Tabs */}
-            <div className="flex items-center gap-1.5 p-1 bg-snow-200 rounded-lg border border-cobalt-200 flex-wrap">
-              <button
-                onClick={() => setSelectedRound('All')}
-                className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  selectedRound === 'All'
-                    ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
-                    : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
-                }`}
-              >
-                All Rounds
-              </button>
-              {SELECTION_ROUNDS.map((r) => (
-                <button
-                  key={r.id}
-                  onClick={() => setSelectedRound(r.id)}
-                  className={`px-3 py-1.5 text-xs rounded-md transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                    selectedRound === r.id
-                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
-                      : 'bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 font-semibold'
-                  }`}
-                >
-                  {r.shortLabel}
                 </button>
               ))}
             </div>

@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
-import { MeritRecord, VacancySeat } from '../types/admission';
-import { exportCandidatesToExcel } from '../utils/excelParser';
+import { MeritRecord, StreamType, VacancySeat } from '../types/admission';
+import { getVacancyDocId } from '../data/seedData';
 import {
   formatPhaseLabel,
   formatRoundLabel,
@@ -8,10 +8,15 @@ import {
   isSpotRoundType,
 } from '../utils/phaseRoundUtils';
 import {
+  buildSpotDepartmentPages,
+  exportSpotListToDocx,
+  exportSpotListToPdf,
+  formatDefaultNoticeDate,
+} from '../utils/spotDocumentExporter';
+import {
   Search,
   Filter,
   GraduationCap,
-  Download,
   Clock,
   Calendar,
   Copy,
@@ -24,25 +29,38 @@ import {
   X,
   Save,
   CheckCircle2,
+  Plus,
+  Building2,
+  FileText,
+  FileDown,
+  ListChecks,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 
 interface SpotWaitingRoundsViewProps {
   records: MeritRecord[];
   vacancies?: VacancySeat[];
+  isAdmin?: boolean;
   canEdit?: boolean;
   onUpdateRecord?: (updated: MeritRecord) => Promise<void> | void;
+  onSaveVacancies?: (changedVacancies: VacancySeat[]) => Promise<void> | void;
   onSelectCandidate?: (candidate: MeritRecord) => void;
   onOpenAdmin: () => void;
 }
 
 type SortOption = 'rank' | 'percentage_desc' | 'name_asc' | 'honours_asc';
+type ActiveViewTab = 'list' | 'export_docs' | 'export_pdf';
 
 export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
   records,
   vacancies = [],
+  isAdmin = false,
   canEdit = false,
   onUpdateRecord,
+  onSaveVacancies,
 }) => {
+  const [activeTab, setActiveTab] = useState<ActiveViewTab>('list');
   const [selectedStream, setSelectedStream] = useState<string>('All');
   const [selectedHonours, setSelectedHonours] = useState<string>('All');
   const [sortBy, setSortBy] = useState<SortOption>('rank');
@@ -53,6 +71,29 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
   const [editError, setEditError] = useState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+
+  // Official Notice Export Docs / Export PDF state
+  const [exportNoticeNo, setExportNoticeNo] = useState<string>('2574');
+  const [exportNoticeDate, setExportNoticeDate] = useState<string>(() => formatDefaultNoticeDate());
+  const [exportPhaseLabel, setExportPhaseLabel] = useState<string>('Phase-II');
+  const [exportSessionLabel, setExportSessionLabel] = useState<string>('2026-27');
+  const [exportStreamScope, setExportStreamScope] = useState<string>('All');
+  const [exportHonoursScope, setExportHonoursScope] = useState<string>('All');
+  const [includeEmptyDepartments, setIncludeEmptyDepartments] = useState<boolean>(true);
+  const [previewPageIndex, setPreviewPageIndex] = useState<number>(0);
+  const [isExportingDoc, setIsExportingDoc] = useState<boolean>(false);
+
+  // Subject-wise Vacancy Manager Modal state
+  const [isVacancyModalOpen, setIsVacancyModalOpen] = useState(false);
+  const [vacancyModalStream, setVacancyModalStream] = useState<string>('All');
+  const [vacancyModalSearch, setVacancyModalSearch] = useState('');
+  const [vacancyDrafts, setVacancyDrafts] = useState<Record<string, string>>({});
+  const [isSavingVacancies, setIsSavingVacancies] = useState(false);
+  const [vacancyError, setVacancyError] = useState<string | null>(null);
+  const [showAddCustomSubject, setShowAddCustomSubject] = useState(false);
+  const [newSubjectStream, setNewSubjectStream] = useState<StreamType>('Arts');
+  const [newSubjectName, setNewSubjectName] = useState('');
+  const [newSubjectVacantSeats, setNewSubjectVacantSeats] = useState('0');
 
   // All Spot Reporting & Waiting List records published for public Spot & Waiting List view
   const spotBaseRecords = useMemo(() => {
@@ -68,21 +109,187 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
     return hasSelfFinancing ? [...base, 'Self-Financing'] : base;
   }, [spotBaseRecords]);
 
-  // Available Honours subjects filtered by selected stream (combining records & vacancies)
-  const honoursOptions = useMemo(() => {
-    const subjectSet = new Set<string>();
-    spotBaseRecords.forEach((r) => {
-      if (selectedStream !== 'All' && r.stream !== selectedStream) return;
-      const subj = (r.majorSubject || r.subject || '').trim();
-      if (subj) subjectSet.add(subj);
+  // Lookup map of subject (lowercased) -> VacancySeat
+  const vacancyBySubjectMap = useMemo(() => {
+    const map = new Map<string, VacancySeat>();
+    vacancies.forEach((v) => {
+      if (v.subject) {
+        map.set(v.subject.trim().toLowerCase(), v);
+      }
     });
+    return map;
+  }, [vacancies]);
+
+  // Available Honours subjects filtered by selected stream:
+  // Preserves canonical catalog order from vacancies, then appends any additional subjects found in spot records
+  const honoursOptions = useMemo(() => {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+
     vacancies.forEach((v) => {
       if (selectedStream !== 'All' && v.stream !== selectedStream) return;
       const subj = (v.subject || '').trim();
-      if (subj) subjectSet.add(subj);
+      const key = subj.toLowerCase();
+      if (subj && !seen.has(key)) {
+        seen.add(key);
+        ordered.push(subj);
+      }
     });
-    return Array.from(subjectSet).sort((a, b) => a.localeCompare(b));
+
+    const extraSubjects: string[] = [];
+    spotBaseRecords.forEach((r) => {
+      if (selectedStream !== 'All' && r.stream !== selectedStream) return;
+      const subj = (r.majorSubject || r.subject || '').trim();
+      const key = subj.toLowerCase();
+      if (subj && !seen.has(key)) {
+        seen.add(key);
+        extraSubjects.push(subj);
+      }
+    });
+
+    extraSubjects.sort((a, b) => a.localeCompare(b));
+    return [...ordered, ...extraSubjects];
   }, [spotBaseRecords, vacancies, selectedStream]);
+
+  const selectedSubjectVacancy = useMemo(() => {
+    if (selectedHonours === 'All') return null;
+    return vacancyBySubjectMap.get(selectedHonours.trim().toLowerCase()) || null;
+  }, [selectedHonours, vacancyBySubjectMap]);
+
+  const totalVacantSeatsInStream = useMemo(() => {
+    return vacancies
+      .filter((v) => selectedStream === 'All' || v.stream === selectedStream)
+      .reduce((sum, v) => sum + (Number(v.vacantSeats) || 0), 0);
+  }, [vacancies, selectedStream]);
+
+  // Combined list of all subjects for the Vacancy Manager Modal (all catalog subjects + any record subjects)
+  const allVacancyRows = useMemo(() => {
+    const rows: VacancySeat[] = [...vacancies];
+    const seen = new Set(vacancies.map((v) => v.subject.trim().toLowerCase()));
+    spotBaseRecords.forEach((r) => {
+      const subj = (r.majorSubject || r.subject || '').trim();
+      const key = subj.toLowerCase();
+      if (subj && !seen.has(key)) {
+        seen.add(key);
+        rows.push({
+          id: getVacancyDocId(subj),
+          stream: r.stream || 'Science',
+          subject: subj,
+          totalSeats: 0,
+          admittedSeats: 0,
+          vacantSeats: 0,
+          cutoffPercentage: 0,
+        });
+      }
+    });
+    return rows;
+  }, [vacancies, spotBaseRecords]);
+
+  const filteredVacancyRows = useMemo(() => {
+    const q = vacancyModalSearch.trim().toLowerCase();
+    return allVacancyRows.filter((v) => {
+      if (vacancyModalStream !== 'All' && v.stream !== vacancyModalStream) return false;
+      if (q && !v.subject.toLowerCase().includes(q) && !v.stream.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [allVacancyRows, vacancyModalStream, vacancyModalSearch]);
+
+  // Honours options scoped for the Export Docs / Export PDF tabs
+  const exportHonoursOptions = useMemo(() => {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    allVacancyRows.forEach((v) => {
+      if (exportStreamScope !== 'All' && v.stream !== exportStreamScope) return;
+      const subj = (v.subject || '').trim();
+      const key = subj.toLowerCase();
+      if (subj && !seen.has(key)) {
+        seen.add(key);
+        ordered.push(subj);
+      }
+    });
+    return ordered;
+  }, [allVacancyRows, exportStreamScope]);
+
+  // Official department pages ready for preview, Word (.docx) export, and PDF (.pdf) export
+  const exportDepartmentPages = useMemo(() => {
+    return buildSpotDepartmentPages(spotBaseRecords, allVacancyRows, {
+      selectedStream: exportStreamScope,
+      selectedHonours: exportHonoursScope,
+      includeEmptyDepartments,
+    });
+  }, [
+    spotBaseRecords,
+    allVacancyRows,
+    exportStreamScope,
+    exportHonoursScope,
+    includeEmptyDepartments,
+  ]);
+
+  const safePreviewIndex = Math.min(
+    previewPageIndex,
+    Math.max(0, exportDepartmentPages.length - 1)
+  );
+  const currentPreviewPage = exportDepartmentPages[safePreviewIndex] || null;
+
+  const getExportScopeLabel = () => {
+    if (exportHonoursScope !== 'All') return exportHonoursScope;
+    if (exportStreamScope !== 'All') return exportStreamScope;
+    return 'ALL_DEPARTMENTS';
+  };
+
+  const handleDownloadDocs = async () => {
+    if (exportDepartmentPages.length === 0 || isExportingDoc) return;
+    setIsExportingDoc(true);
+    try {
+      await exportSpotListToDocx(
+        exportDepartmentPages,
+        {
+          noticeNo: exportNoticeNo,
+          noticeDate: exportNoticeDate,
+          phaseLabel: exportPhaseLabel,
+          sessionLabel: exportSessionLabel,
+          includeEmptyDepartments,
+        },
+        getExportScopeLabel()
+      );
+      setSaveSuccessMessage(
+        `Downloaded Word document (.docx) with ${exportDepartmentPages.length} department page${exportDepartmentPages.length === 1 ? '' : 's'}.`
+      );
+      setTimeout(() => setSaveSuccessMessage(null), 3500);
+    } catch (err) {
+      console.error('Failed to export Spot List DOCX:', err);
+    } finally {
+      setIsExportingDoc(false);
+    }
+  };
+
+  const handleDownloadPdf = () => {
+    if (exportDepartmentPages.length === 0 || isExportingDoc) return;
+    setIsExportingDoc(true);
+    try {
+      exportSpotListToPdf(
+        exportDepartmentPages,
+        {
+          noticeNo: exportNoticeNo,
+          noticeDate: exportNoticeDate,
+          phaseLabel: exportPhaseLabel,
+          sessionLabel: exportSessionLabel,
+          includeEmptyDepartments,
+        },
+        getExportScopeLabel()
+      );
+      setSaveSuccessMessage(
+        `Downloaded PDF document (.pdf) with ${exportDepartmentPages.length} department page${exportDepartmentPages.length === 1 ? '' : 's'}.`
+      );
+      setTimeout(() => setSaveSuccessMessage(null), 3500);
+    } catch (err) {
+      console.error('Failed to export Spot List PDF:', err);
+    } finally {
+      setIsExportingDoc(false);
+    }
+  };
 
   const handleStreamChange = (stream: string) => {
     setSelectedStream(stream);
@@ -233,6 +440,128 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
     }
   };
 
+  const openVacancyModal = (focusSubject?: string) => {
+    const drafts: Record<string, string> = {};
+    allVacancyRows.forEach((v) => {
+      const key = v.id || getVacancyDocId(v.subject);
+      drafts[key] = String(Number(v.vacantSeats) || 0);
+    });
+    setVacancyDrafts(drafts);
+    setVacancyError(null);
+    setShowAddCustomSubject(false);
+    setNewSubjectName('');
+    setNewSubjectVacantSeats('0');
+    setVacancyModalStream(focusSubject ? 'All' : selectedStream);
+    setVacancyModalSearch(focusSubject || '');
+    setIsVacancyModalOpen(true);
+  };
+
+  const closeVacancyModal = () => {
+    if (isSavingVacancies) return;
+    setIsVacancyModalOpen(false);
+    setVacancyError(null);
+    setShowAddCustomSubject(false);
+  };
+
+  const handleVacancyDraftChange = (key: string, val: string) => {
+    setVacancyDrafts((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const handleStepVacancy = (key: string, delta: number) => {
+    const current = parseInt(vacancyDrafts[key] || '0', 10);
+    const next = Math.max(0, Math.min(9999, (Number.isNaN(current) ? 0 : current) + delta));
+    setVacancyDrafts((prev) => ({ ...prev, [key]: String(next) }));
+  };
+
+  const handleSaveAllVacancies = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !onSaveVacancies) return;
+
+    const changed: VacancySeat[] = [];
+    for (const row of allVacancyRows) {
+      const key = row.id || getVacancyDocId(row.subject);
+      const rawVal = vacancyDrafts[key];
+      if (rawVal === undefined) continue;
+      const parsed = parseInt(rawVal, 10);
+      if (Number.isNaN(parsed) || parsed < 0 || parsed > 9999) {
+        setVacancyError(`Vacancy for "${row.subject}" must be a whole number between 0 and 9999.`);
+        return;
+      }
+      if (parsed !== (Number(row.vacantSeats) || 0)) {
+        changed.push({
+          ...row,
+          id: key,
+          vacantSeats: parsed,
+          totalSeats: Math.max(parsed, Number(row.totalSeats) || 0),
+        });
+      }
+    }
+
+    if (changed.length === 0) {
+      setIsVacancyModalOpen(false);
+      return;
+    }
+
+    setIsSavingVacancies(true);
+    setVacancyError(null);
+    try {
+      await onSaveVacancies(changed);
+      setIsVacancyModalOpen(false);
+      setSaveSuccessMessage(
+        `Updated spot seat vacancies for ${changed.length} subject${changed.length === 1 ? '' : 's'}.`
+      );
+      setTimeout(() => setSaveSuccessMessage(null), 3500);
+    } catch (err) {
+      console.error('Failed to save spot vacancies:', err);
+      setVacancyError('Could not save vacancies to the database. Please try again.');
+    } finally {
+      setIsSavingVacancies(false);
+    }
+  };
+
+  const handleAddCustomSubjectVacancy = async () => {
+    if (!isAdmin || !onSaveVacancies) return;
+    const cleanName = newSubjectName.trim().slice(0, 160);
+    const parsedSeats = parseInt(newSubjectVacantSeats, 10);
+
+    if (!cleanName) {
+      setVacancyError('Please enter an Honours / Subject name.');
+      return;
+    }
+    if (Number.isNaN(parsedSeats) || parsedSeats < 0 || parsedSeats > 9999) {
+      setVacancyError('Vacant seats must be a whole number between 0 and 9999.');
+      return;
+    }
+
+    const docId = getVacancyDocId(cleanName);
+    const newItem: VacancySeat = {
+      id: docId,
+      stream: newSubjectStream,
+      subject: cleanName,
+      totalSeats: parsedSeats,
+      admittedSeats: 0,
+      vacantSeats: parsedSeats,
+      cutoffPercentage: 0,
+    };
+
+    setIsSavingVacancies(true);
+    setVacancyError(null);
+    try {
+      await onSaveVacancies([newItem]);
+      setVacancyDrafts((prev) => ({ ...prev, [docId]: String(parsedSeats) }));
+      setNewSubjectName('');
+      setNewSubjectVacantSeats('0');
+      setShowAddCustomSubject(false);
+      setSaveSuccessMessage(`Saved vacancy (${parsedSeats}) for "${cleanName}".`);
+      setTimeout(() => setSaveSuccessMessage(null), 3500);
+    } catch (err) {
+      console.error('Failed to add subject vacancy:', err);
+      setVacancyError('Could not save the new subject vacancy. Please try again.');
+    } finally {
+      setIsSavingVacancies(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {saveSuccessMessage && (
@@ -265,26 +594,89 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
           <button
-            onClick={() =>
-              exportCandidatesToExcel(
-                filteredRecords,
-                'Panchayat_College_Spot_List.xlsx',
-                undefined,
-                { isSpotConsole: true }
-              )
-            }
-            className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-xs font-bold text-cobalt-950 transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
+            type="button"
+            onClick={() => openVacancyModal()}
+            className="px-3.5 py-2 rounded-lg bg-snow-50 hover:bg-snow-200 border border-cobalt-300 text-xs font-bold text-cobalt-950 transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
           >
-            <Download className="w-3.5 h-3.5 text-cobalt-950" />
-            <span>Export Spot List (.xlsx)</span>
+            <Building2 className="w-3.5 h-3.5 text-cobalt-700" />
+            <span>{isAdmin ? 'Edit / Add Vacancies' : 'Seat Vacancies'}</span>
+            <span className="ml-0.5 px-1.5 py-0.5 rounded bg-cobalt-100 text-cobalt-900 font-mono text-[10px] tabular-nums">
+              {totalVacantSeatsInStream}
+            </span>
           </button>
         </div>
       </div>
 
-      {/* Stream, Honours & Filters Bar */}
-      <div className="bg-gradient-to-b from-snow-50 to-snow-100 border border-cobalt-200 rounded-xl p-4 space-y-3.5 shadow-lg">
+      {/* View & Export Format Tabs (Admin Only) */}
+      {isAdmin && (
+        <div
+          className="flex flex-wrap items-center gap-2 bg-cobalt-900/40 border border-cobalt-500/40 rounded-xl p-1.5"
+          role="tablist"
+          aria-label="Spot Reporting and Export Tabs"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'list'}
+            onClick={() => setActiveTab('list')}
+            className={`px-4 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'list'
+                ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 shadow-sm'
+                : 'text-snow-50 hover:bg-cobalt-800/70'
+            }`}
+          >
+            <ListChecks className="w-3.5 h-3.5" />
+            <span>Spot &amp; Waiting List</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'export_docs'}
+            onClick={() => {
+              setExportStreamScope(selectedStream);
+              setExportHonoursScope(selectedHonours);
+              setPreviewPageIndex(0);
+              setActiveTab('export_docs');
+            }}
+            className={`px-4 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'export_docs'
+                ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 shadow-sm'
+                : 'text-snow-50 hover:bg-cobalt-800/70'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Export Docs</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'export_pdf'}
+            onClick={() => {
+              setExportStreamScope(selectedStream);
+              setExportHonoursScope(selectedHonours);
+              setPreviewPageIndex(0);
+              setActiveTab('export_pdf');
+            }}
+            className={`px-4 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'export_pdf'
+                ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 shadow-sm'
+                : 'text-snow-50 hover:bg-cobalt-800/70'
+            }`}
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            <span>Export PDF</span>
+          </button>
+        </div>
+      )}
+
+      {!isAdmin || activeTab === 'list' ? (
+        <>
+          {/* Stream, Honours & Filters Bar */}
+          <div className="bg-gradient-to-b from-snow-50 to-snow-100 border border-cobalt-200 rounded-xl p-4 space-y-3.5 shadow-lg">
         {/* Top Row: Stream Selection + Honours Subject Dropdown */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           {/* Stream Selector */}
@@ -307,23 +699,44 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
             ))}
           </div>
 
-          {/* Honours Subject Selector */}
-          <div className="flex items-center gap-2 bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-1.5 text-xs text-cobalt-900">
-            <GraduationCap className="w-3.5 h-3.5 text-cobalt-700 shrink-0" />
-            <span className="font-bold text-cobalt-950 whitespace-nowrap">Honours:</span>
-            <select
-              value={selectedHonours}
-              onChange={(e) => setSelectedHonours(e.target.value)}
-              className="bg-transparent text-cobalt-950 font-bold focus:outline-none cursor-pointer min-w-[140px]"
-              aria-label="Filter by Honours Subject"
-            >
-              <option value="All">All Honours Subjects</option>
-              {honoursOptions.map((subj) => (
-                <option key={subj} value={subj}>
-                  {subj}
-                </option>
-              ))}
-            </select>
+          {/* Honours Subject Selector + Inline Vacancy Pill */}
+          <div className="flex flex-wrap items-center gap-2 max-w-full">
+            <div className="flex items-center gap-2 bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-1.5 text-xs text-cobalt-900 max-w-full">
+              <GraduationCap className="w-3.5 h-3.5 text-cobalt-700 shrink-0" />
+              <span className="font-bold text-cobalt-950 whitespace-nowrap">Honours:</span>
+              <select
+                value={selectedHonours}
+                onChange={(e) => setSelectedHonours(e.target.value)}
+                className="bg-transparent text-cobalt-950 font-bold focus:outline-none cursor-pointer min-w-[160px] max-w-[280px] sm:max-w-[340px] truncate"
+                aria-label="Filter by Honours Subject"
+              >
+                <option value="All">All Honours Subjects ({honoursOptions.length})</option>
+                {honoursOptions.map((subj) => (
+                  <option key={subj} value={subj}>
+                    {subj}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {selectedHonours !== 'All' && (
+              <div className="flex items-center gap-1.5 bg-acid-100 border border-acid-400 rounded-lg px-2.5 py-1.5 text-xs">
+                <span className="font-bold text-cobalt-950 font-mono tabular-nums">
+                  Vacancy: {selectedSubjectVacancy ? Number(selectedSubjectVacancy.vacantSeats) || 0 : 0}
+                </span>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => openVacancyModal(selectedHonours)}
+                    className="ml-1 px-2 py-0.5 rounded bg-cobalt-800 hover:bg-cobalt-900 text-snow-50 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                    title={`Edit vacancy for ${selectedHonours}`}
+                  >
+                    <Pencil className="w-2.5 h-2.5" />
+                    <span>Edit</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -398,6 +811,8 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                 <th className="py-3 px-4">Candidate Details</th>
                 <th className="py-3 px-4">Contact (Mobile & Email)</th>
                 <th className="py-3 px-4">Stream & Honours</th>
+                <th className="py-3 px-4 font-mono">Maximum Mark</th>
+                <th className="py-3 px-4 font-mono">Secure Mark</th>
                 <th className="py-3 px-4 font-mono">Quota & %</th>
                 <th className="py-3 px-4">Status & Reporting</th>
                 {canEdit && <th className="py-3 px-4 text-right">Edit</th>}
@@ -406,7 +821,7 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
             <tbody className="divide-y divide-cobalt-100 text-cobalt-900">
               {filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={canEdit ? 8 : 7} className="py-12 text-center text-cobalt-700">
+                  <td colSpan={canEdit ? 10 : 9} className="py-12 text-center text-cobalt-700">
                     <div className="flex flex-col items-center gap-2">
                       <AlertCircle className="w-8 h-8 text-cobalt-500" />
                       <span>
@@ -470,9 +885,6 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                           {formatRoundLabel(c.roundType)}
                         </span>
                       </div>
-                      <div className="text-[11px] text-cobalt-700 font-mono">
-                        {c.notes || 'Spot verification scheduled'}
-                      </div>
                     </td>
 
                     <td className="py-3.5 px-4">
@@ -491,6 +903,14 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                     <td className="py-3.5 px-4 whitespace-nowrap">
                       <div className="font-semibold text-cobalt-950">{c.majorSubject || c.subject}</div>
                       <div className="text-[11px] text-cobalt-700">{c.stream}</div>
+                    </td>
+
+                    <td className="py-3.5 px-4 whitespace-nowrap font-mono font-bold text-cobalt-950 tabular-nums">
+                      {typeof c.maxMarks === 'number' && c.maxMarks > 0 ? c.maxMarks : '-'}
+                    </td>
+
+                    <td className="py-3.5 px-4 whitespace-nowrap font-mono font-bold text-cobalt-950 tabular-nums">
+                      {typeof c.marksSecured === 'number' && c.marksSecured >= 0 ? c.marksSecured : '-'}
                     </td>
 
                     <td className="py-3.5 px-4 whitespace-nowrap">
@@ -550,6 +970,368 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
           </table>
         </div>
       </div>
+        </>
+      ) : (
+        /* Official Notice Export Docs (.docx) & Export PDF (.pdf) Tab Panel */
+        <div className="space-y-5">
+          {/* Notice Metadata & Download Bar */}
+          <div className="bg-gradient-to-b from-snow-50 to-snow-100 border border-cobalt-200 rounded-xl p-5 shadow-lg space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-cobalt-200">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-widest text-cobalt-600">
+                  Official Panchayat College Notice Format
+                </div>
+                <h3 className="text-base font-bold text-cobalt-950 font-outfit">
+                  {activeTab === 'export_docs'
+                    ? 'Export Docs — Official Word Document (.docx)'
+                    : 'Export PDF — Official Printable Notice (.pdf)'}
+                </h3>
+                <p className="text-xs text-cobalt-700 mt-0.5">
+                  Automatically splits each Honours department into Provisionally Selected List (top vacant seats) and Waiting List, one department per page.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                {activeTab === 'export_docs' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleDownloadDocs}
+                      disabled={exportDepartmentPages.length === 0 || isExportingDoc}
+                      className="px-4 py-2.5 rounded-lg bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-xs font-bold text-cobalt-950 transition-all inline-flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
+                    >
+                      <FileText className="w-4 h-4" />
+                      <span>{isExportingDoc ? 'Generating...' : 'Download Export Docs (.docx)'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadPdf}
+                      disabled={exportDepartmentPages.length === 0 || isExportingDoc}
+                      className="px-3.5 py-2.5 rounded-lg bg-cobalt-700 hover:bg-cobalt-800 text-xs font-bold text-snow-50 transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-50"
+                    >
+                      <FileDown className="w-3.5 h-3.5" />
+                      <span>Download PDF</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleDownloadPdf}
+                      disabled={exportDepartmentPages.length === 0 || isExportingDoc}
+                      className="px-4 py-2.5 rounded-lg bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-xs font-bold text-cobalt-950 transition-all inline-flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
+                    >
+                      <FileDown className="w-4 h-4" />
+                      <span>{isExportingDoc ? 'Generating...' : 'Download Export PDF (.pdf)'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadDocs}
+                      disabled={exportDepartmentPages.length === 0 || isExportingDoc}
+                      className="px-3.5 py-2.5 rounded-lg bg-cobalt-700 hover:bg-cobalt-800 text-xs font-bold text-snow-50 transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-50"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>Download Docs</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Configurable Notice Header & Scope Fields */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-cobalt-800 mb-1">Notice No.</label>
+                <input
+                  type="text"
+                  value={exportNoticeNo}
+                  onChange={(e) => setExportNoticeNo(e.target.value)}
+                  placeholder="e.g. 2574"
+                  className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 font-mono font-bold focus:outline-none focus:border-cobalt-600"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-cobalt-800 mb-1">Notice Date</label>
+                <input
+                  type="text"
+                  value={exportNoticeDate}
+                  onChange={(e) => setExportNoticeDate(e.target.value)}
+                  placeholder="DD/MM/YYYY"
+                  className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 font-mono font-bold focus:outline-none focus:border-cobalt-600"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-cobalt-800 mb-1">Phase</label>
+                <select
+                  value={exportPhaseLabel}
+                  onChange={(e) => setExportPhaseLabel(e.target.value)}
+                  className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 font-bold focus:outline-none focus:border-cobalt-600 cursor-pointer"
+                >
+                  <option value="Phase-I">Phase-I</option>
+                  <option value="Phase-II">Phase-II</option>
+                  <option value="Phase-III">Phase-III</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-cobalt-800 mb-1">Academic Session</label>
+                <input
+                  type="text"
+                  value={exportSessionLabel}
+                  onChange={(e) => setExportSessionLabel(e.target.value)}
+                  placeholder="2026-27"
+                  className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 font-mono font-bold focus:outline-none focus:border-cobalt-600"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-cobalt-800 mb-1">Stream Scope</label>
+                <select
+                  value={exportStreamScope}
+                  onChange={(e) => {
+                    setExportStreamScope(e.target.value);
+                    setExportHonoursScope('All');
+                    setPreviewPageIndex(0);
+                  }}
+                  className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 font-bold focus:outline-none focus:border-cobalt-600 cursor-pointer"
+                >
+                  {streamOptions.map((s) => (
+                    <option key={s} value={s}>
+                      {s === 'All' ? 'All Streams' : s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-cobalt-800 mb-1">Honours Scope</label>
+                <select
+                  value={exportHonoursScope}
+                  onChange={(e) => {
+                    setExportHonoursScope(e.target.value);
+                    setPreviewPageIndex(0);
+                  }}
+                  className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 font-bold focus:outline-none focus:border-cobalt-600 cursor-pointer"
+                >
+                  <option value="All">All Honours ({exportHonoursOptions.length})</option>
+                  {exportHonoursOptions.map((subj) => (
+                    <option key={subj} value={subj}>
+                      {subj}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
+              <label className="inline-flex items-center gap-2 text-cobalt-900 font-semibold cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeEmptyDepartments}
+                  onChange={(e) => {
+                    setIncludeEmptyDepartments(e.target.checked);
+                    setPreviewPageIndex(0);
+                  }}
+                  className="rounded border-cobalt-400 text-cobalt-700 focus:ring-cobalt-500 cursor-pointer"
+                />
+                <span>Include departments with 0 candidates (matches full 28-page notice template)</span>
+              </label>
+
+              <span className="font-mono font-bold text-cobalt-800 bg-snow-200 border border-cobalt-200 px-3 py-1 rounded-lg tabular-nums">
+                {exportDepartmentPages.length} Department Page{exportDepartmentPages.length === 1 ? '' : 's'} Ready
+              </span>
+            </div>
+          </div>
+
+          {/* Live Official Format Preview */}
+          <div className="bg-snow-50 border border-cobalt-200 rounded-xl overflow-hidden shadow-lg">
+            <div className="bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-snow-50">
+              <div className="font-bold flex items-center gap-2">
+                <span>Official Document Format Preview</span>
+                {currentPreviewPage && (
+                  <span className="px-2 py-0.5 rounded bg-cobalt-950/50 font-mono text-acid-300">
+                    Page {safePreviewIndex + 1} of {exportDepartmentPages.length} · {currentPreviewPage.departmentTitle}
+                  </span>
+                )}
+              </div>
+
+              {exportDepartmentPages.length > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPageIndex((i) => Math.max(0, i - 1))}
+                    disabled={safePreviewIndex === 0}
+                    className="p-1.5 rounded-md bg-cobalt-900/60 hover:bg-cobalt-900 disabled:opacity-40 cursor-pointer"
+                    aria-label="Previous department page"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <select
+                    value={safePreviewIndex}
+                    onChange={(e) => setPreviewPageIndex(Number(e.target.value))}
+                    className="bg-cobalt-900/70 border border-cobalt-500 rounded-md px-2 py-1 text-xs font-semibold text-snow-50 focus:outline-none cursor-pointer max-w-[200px]"
+                    aria-label="Select department page to preview"
+                  >
+                    {exportDepartmentPages.map((pg, idx) => (
+                      <option key={pg.subject} value={idx} className="text-cobalt-950 bg-white">
+                        {idx + 1}. {pg.departmentTitle} ({pg.totalCandidates})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewPageIndex((i) => Math.min(exportDepartmentPages.length - 1, i + 1))
+                    }
+                    disabled={safePreviewIndex >= exportDepartmentPages.length - 1}
+                    className="p-1.5 rounded-md bg-cobalt-900/60 hover:bg-cobalt-900 disabled:opacity-40 cursor-pointer"
+                    aria-label="Next department page"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {!currentPreviewPage ? (
+              <div className="py-14 text-center text-xs text-cobalt-700">
+                No department pages match the selected export filter. Enable &ldquo;Include departments with 0 candidates&rdquo; or choose another Stream/Honours.
+              </div>
+            ) : (
+              <div className="p-4 sm:p-8 bg-slate-200/80 overflow-x-auto">
+                {/* Crisp A4 Paper Sheet Preview */}
+                <div className="mx-auto bg-white text-black shadow-md border border-slate-300 w-full max-w-[794px] min-h-[620px] px-8 sm:px-14 py-10">
+                  <div className="text-center font-serif font-bold text-[15px] tracking-wide">
+                    OFFICE OF THE PRINCIPAL, PANCHAYAT COLLEGE, BARAGADA
+                  </div>
+
+                  <div className="text-center font-serif text-[13px] mt-2">
+                    <span>NOTICE NO. </span>
+                    <span className="underline underline-offset-2">
+                      {(exportNoticeNo || '').trim() || '________'}
+                    </span>
+                    <span className="inline-block w-6" />
+                    <span>DATE: </span>
+                    <span className="underline underline-offset-2">
+                      {(exportNoticeDate || '').trim() || formatDefaultNoticeDate()}
+                    </span>
+                  </div>
+
+                  <p className="font-serif text-[13px] leading-relaxed mt-4 px-2">
+                    The provisional selection list and waiting list for the{' '}
+                    {(exportPhaseLabel || 'Phase-II').trim()} waiting round/spot round of UG
+                    e-Admission for the session {(exportSessionLabel || '2026-27').trim()} are
+                    prescribed below with respect to departmental vacant seats.
+                  </p>
+
+                  <div className="font-serif text-[13px] flex items-center justify-between gap-4 mt-5 px-2">
+                    <span>DEPARTMENT: {currentPreviewPage.departmentTitle}</span>
+                    <span>VACANCY: {currentPreviewPage.vacancyLabel}</span>
+                  </div>
+
+                  {/* Provisionally Selected List Table */}
+                  {currentPreviewPage.showSelectedTable && (
+                    <div className="mt-3 overflow-x-auto">
+                      <table className="w-full border-collapse border border-black text-[11px] font-sans">
+                        <thead>
+                          <tr>
+                            <th
+                              colSpan={8}
+                              className="border border-black py-1.5 px-2 text-center font-bold text-[12px] bg-white"
+                            >
+                              PROVISIONALLY SELECTED LIST
+                            </th>
+                          </tr>
+                          <tr className="bg-[#ECECEC]">
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[6%]">SL NO</th>
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[13%]">BARCODE</th>
+                            <th className="border border-black py-1 px-1.5 text-center font-bold w-[27%]">NAME OF THE STUDENT</th>
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[14%]">MOBILE NO</th>
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[9%]">MAX MARKS</th>
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[10%]">MARKS SECURED</th>
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[13%]">PERCENTAGE (%)</th>
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[8%]">RANK</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {currentPreviewPage.selectedRows.map((row, rIdx) => (
+                            <tr key={`sel-${rIdx}`}>
+                              <td className="border border-black py-1 px-1 text-center h-6">{row.slNo}</td>
+                              <td className="border border-black py-1 px-1 text-center text-[#0000FF] underline">
+                                {row.barcode}
+                              </td>
+                              <td className="border border-black py-1 px-1.5 text-left">{row.studentName}</td>
+                              <td className="border border-black py-1 px-1 text-center">{row.mobileNo}</td>
+                              <td className="border border-black py-1 px-1 text-center">{row.maxMarks}</td>
+                              <td className="border border-black py-1 px-1 text-center">{row.marksSecured}</td>
+                              <td className="border border-black py-1 px-1 text-center">{row.percentage}</td>
+                              <td className="border border-black py-1 px-1 text-center">{row.rank}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Waiting List Table */}
+                  {currentPreviewPage.showWaitingTable && (
+                    <div className={`${currentPreviewPage.showSelectedTable ? 'mt-7' : 'mt-3'} overflow-x-auto`}>
+                      <table className="w-full border-collapse border border-black text-[11px] font-sans">
+                        <thead>
+                          <tr>
+                            <th
+                              colSpan={8}
+                              className="border border-black py-1.5 px-2 text-center font-bold text-[12px] bg-white"
+                            >
+                              WAITING LIST
+                            </th>
+                          </tr>
+                          <tr className="bg-[#ECECEC]">
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[6%]">SL NO</th>
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[13%]">BARCODE</th>
+                            <th className="border border-black py-1 px-1.5 text-center font-bold w-[27%]">NAME OF THE STUDENT</th>
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[14%]">MOBILE NO</th>
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[9%]">MAX MARKS</th>
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[10%]">MARKS SECURED</th>
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[13%]">PERCENTAGE (%)</th>
+                            <th className="border border-black py-1 px-1 text-center font-bold w-[8%]">RANK</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {currentPreviewPage.waitingRows.map((row, rIdx) => (
+                            <tr key={`wait-${rIdx}`}>
+                              <td className="border border-black py-1 px-1 text-center h-6">{row.slNo}</td>
+                              <td className="border border-black py-1 px-1 text-center text-[#0000FF] underline">
+                                {row.barcode}
+                              </td>
+                              <td className="border border-black py-1 px-1.5 text-left">{row.studentName}</td>
+                              <td className="border border-black py-1 px-1 text-center">{row.mobileNo}</td>
+                              <td className="border border-black py-1 px-1 text-center">{row.maxMarks}</td>
+                              <td className="border border-black py-1 px-1 text-center">{row.marksSecured}</td>
+                              <td className="border border-black py-1 px-1 text-center">{row.percentage}</td>
+                              <td className="border border-black py-1 px-1 text-center">{row.rank}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Signature Block */}
+                  <div className="mt-12 flex justify-end pr-8">
+                    <div className="text-center font-sans text-[13px] leading-snug">
+                      <div>Principal</div>
+                      <div>Panchayat College, Baragada</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Edit Mark (%) Modal (Admin & OIC Spot Reporting Only) */}
       {canEdit && editingCandidate && (
@@ -617,6 +1399,18 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                     {editingCandidate.socialCategory || editingCandidate.category}
                   </span>
                 </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cobalt-700 font-semibold">Maximum Mark / Secure Mark</span>
+                  <span className="font-mono font-semibold text-cobalt-950 tabular-nums">
+                    {typeof editingCandidate.maxMarks === 'number' && editingCandidate.maxMarks > 0
+                      ? editingCandidate.maxMarks
+                      : '-'}{' '}
+                    /{' '}
+                    {typeof editingCandidate.marksSecured === 'number' && editingCandidate.marksSecured >= 0
+                      ? editingCandidate.marksSecured
+                      : '-'}
+                  </span>
+                </div>
               </div>
 
               {/* Editable Mark (%) Input Only */}
@@ -661,6 +1455,289 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                   <Save className="w-3.5 h-3.5" />
                   <span>{isSavingEdit ? 'Saving...' : 'Save Mark (%)'}</span>
                 </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Subject-wise Spot Vacancy Modal (Admin can Edit/Add; Others View Read-Only) */}
+      {isVacancyModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-cobalt-950/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="spot-vacancies-modal-title"
+        >
+          <div className="bg-snow-50 border border-cobalt-200 rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden my-auto flex flex-col max-h-[88vh]">
+            {/* Modal Header */}
+            <div className="bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 px-5 py-4 flex items-center justify-between gap-3 shrink-0">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-widest text-acid-300">
+                  {isAdmin ? 'Admin Vacancy Management' : 'Live Spot Seat Availability'}
+                </div>
+                <h3
+                  id="spot-vacancies-modal-title"
+                  className="text-lg font-bold text-snow-50 font-outfit"
+                >
+                  Honours Subject-wise Spot Vacancies ({allVacancyRows.length} Subjects)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeVacancyModal}
+                disabled={isSavingVacancies}
+                className="p-1.5 rounded-lg bg-cobalt-900/50 hover:bg-cobalt-900 text-snow-50 transition-colors cursor-pointer disabled:opacity-50"
+                aria-label="Close vacancies dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Filter & Search Bar inside Modal */}
+            <div className="px-5 py-3 bg-snow-200 border-b border-cobalt-200 space-y-2.5 shrink-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {['All', 'Arts', 'Science', 'Commerce'].map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setVacancyModalStream(st)}
+                      className={`px-2.5 py-1 rounded-md text-xs transition-all cursor-pointer ${
+                        vacancyModalStream === st
+                          ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                          : 'bg-cobalt-700 hover:bg-cobalt-800 text-snow-50 font-semibold'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddCustomSubject((prev) => !prev);
+                      setVacancyError(null);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-acid-300" />
+                    <span>{showAddCustomSubject ? 'Hide Add Subject' : 'Add Subject Vacancy'}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-cobalt-600 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={vacancyModalSearch}
+                  onChange={(e) => setVacancyModalSearch(e.target.value)}
+                  placeholder="Search Honours subject..."
+                  className="w-full bg-snow-50 border border-cobalt-200 rounded-lg pl-8 pr-16 py-1.5 text-xs text-cobalt-950 placeholder-cobalt-500 focus:outline-none focus:border-cobalt-600"
+                />
+                {vacancyModalSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setVacancyModalSearch('')}
+                    className="absolute right-2 top-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-cobalt-700 text-snow-50 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {/* Admin: Add Custom Subject Vacancy inline panel */}
+              {isAdmin && showAddCustomSubject && (
+                <div className="bg-snow-50 border border-cobalt-300 rounded-xl p-3 space-y-2.5">
+                  <div className="text-[11px] font-bold text-cobalt-900">
+                    Add New Honours Subject &amp; Vacancy
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end text-xs">
+                    <div className="sm:col-span-3">
+                      <label className="block font-semibold text-cobalt-700 mb-1 text-[11px]">
+                        Stream
+                      </label>
+                      <select
+                        value={newSubjectStream}
+                        onChange={(e) => setNewSubjectStream(e.target.value as StreamType)}
+                        className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-2.5 py-1.5 text-cobalt-950 font-semibold focus:outline-none"
+                      >
+                        <option value="Arts">Arts</option>
+                        <option value="Science">Science</option>
+                        <option value="Commerce">Commerce</option>
+                        <option value="Self-Financing">Self-Financing</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label className="block font-semibold text-cobalt-700 mb-1 text-[11px]">
+                        Honours Subject Name
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={160}
+                        value={newSubjectName}
+                        onChange={(e) => setNewSubjectName(e.target.value)}
+                        placeholder="e.g. Environmental Science"
+                        className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-2.5 py-1.5 text-cobalt-950 focus:outline-none focus:border-cobalt-600"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-cobalt-700 mb-1 text-[11px]">
+                        Vacant Seats
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={9999}
+                        value={newSubjectVacantSeats}
+                        onChange={(e) => setNewSubjectVacantSeats(e.target.value)}
+                        className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-2.5 py-1.5 text-cobalt-950 font-mono font-bold focus:outline-none focus:border-cobalt-600"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <button
+                        type="button"
+                        disabled={isSavingVacancies}
+                        onClick={handleAddCustomSubjectVacancy}
+                        className="w-full py-1.5 px-3 rounded-lg bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold text-xs cursor-pointer disabled:opacity-60"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {vacancyError && (
+                <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-lg px-3 py-2 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{vacancyError}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Subject Vacancy Rows */}
+            <form onSubmit={handleSaveAllVacancies} className="flex flex-col flex-1 min-h-0">
+              <div className="overflow-y-auto flex-1 divide-y divide-cobalt-100">
+                {filteredVacancyRows.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-cobalt-700">
+                    No Honours subjects match your search.
+                  </div>
+                ) : (
+                  filteredVacancyRows.map((row, idx) => {
+                    const key = row.id || getVacancyDocId(row.subject);
+                    const draftVal =
+                      vacancyDrafts[key] !== undefined
+                        ? vacancyDrafts[key]
+                        : String(Number(row.vacantSeats) || 0);
+                    const isDirty =
+                      isAdmin && parseInt(draftVal, 10) !== (Number(row.vacantSeats) || 0);
+
+                    return (
+                      <div
+                        key={key}
+                        className={`px-5 py-2.5 flex items-center justify-between gap-3 text-xs transition-colors ${
+                          isDirty ? 'bg-acid-50/80' : 'hover:bg-cobalt-50/50'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-[10px] font-mono text-cobalt-500 w-5 shrink-0">
+                              {idx + 1}.
+                            </span>
+                            <span className="font-semibold text-cobalt-950 break-words">
+                              {row.subject}
+                            </span>
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-800 shrink-0">
+                              {row.stream}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 flex items-center gap-2">
+                          {isAdmin ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleStepVacancy(key, -1)}
+                                className="w-7 h-7 rounded-md bg-snow-200 hover:bg-cobalt-100 border border-cobalt-200 text-cobalt-900 font-bold cursor-pointer"
+                                aria-label={`Decrease vacancy for ${row.subject}`}
+                              >
+                                -
+                              </button>
+                              <input
+                                type="number"
+                                min={0}
+                                max={9999}
+                                value={draftVal}
+                                onChange={(e) => handleVacancyDraftChange(key, e.target.value)}
+                                aria-label={`Vacant seats for ${row.subject}`}
+                                className="w-20 text-center bg-snow-200 border border-cobalt-300 focus:border-cobalt-600 rounded-md px-2 py-1 font-mono font-bold text-cobalt-950 focus:outline-none tabular-nums"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleStepVacancy(key, 1)}
+                                className="w-7 h-7 rounded-md bg-snow-200 hover:bg-cobalt-100 border border-cobalt-200 text-cobalt-900 font-bold cursor-pointer"
+                                aria-label={`Increase vacancy for ${row.subject}`}
+                              >
+                                +
+                              </button>
+                            </div>
+                          ) : (
+                            <span
+                              className={`px-2.5 py-1 rounded-md font-mono font-bold tabular-nums ${
+                                (Number(row.vacantSeats) || 0) > 0
+                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
+                                  : 'bg-snow-200 text-cobalt-700 border border-cobalt-200'
+                              }`}
+                            >
+                              {Number(row.vacantSeats) || 0} Vacant
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Modal Footer */}
+              <div className="px-5 py-3.5 bg-snow-100 border-t border-cobalt-200 flex items-center justify-between gap-3 shrink-0">
+                <span className="text-[11px] font-mono font-semibold text-cobalt-700">
+                  Total Vacant Seats:{' '}
+                  <strong className="text-cobalt-950">
+                    {isAdmin
+                      ? allVacancyRows.reduce((sum, r) => {
+                          const k = r.id || getVacancyDocId(r.subject);
+                          const n = parseInt(vacancyDrafts[k] ?? String(r.vacantSeats || 0), 10);
+                          return sum + (Number.isNaN(n) || n < 0 ? 0 : n);
+                        }, 0)
+                      : allVacancyRows.reduce((sum, r) => sum + (Number(r.vacantSeats) || 0), 0)}
+                  </strong>
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={closeVacancyModal}
+                    disabled={isSavingVacancies}
+                    className="px-4 py-2 rounded-lg border border-cobalt-300 bg-snow-50 hover:bg-snow-200 text-xs font-bold text-cobalt-900 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isAdmin ? 'Cancel' : 'Close'}
+                  </button>
+                  {isAdmin && (
+                    <button
+                      type="submit"
+                      disabled={isSavingVacancies}
+                      className="px-4 py-2 rounded-lg bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-xs font-bold text-cobalt-950 transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-60"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{isSavingVacancies ? 'Saving...' : 'Save Vacancies'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </form>
           </div>
