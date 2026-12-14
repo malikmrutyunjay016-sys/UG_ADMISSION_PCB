@@ -39,6 +39,14 @@ export interface StudentMilestones {
   finalRollNumberAllocation: MilestoneStepData;
 }
 
+export type SpotListCategory = 'provisionally_selected' | 'waiting_list';
+
+export type SpotAdmissionStatus =
+  | 'Selected'
+  | 'Admitted'
+  | 'Denied to Take Admission'
+  | 'Unreachable';
+
 export interface MeritRecord {
   id: string;
   // 10 SAMS Admission Fields:
@@ -76,6 +84,15 @@ export interface MeritRecord {
   rollAllottedBy?: string;     // Officer name who allotted roll number
   milestones?: StudentMilestones; // Persisted 4-stage e-Admission milestone progress
   spotDestination?: 'oic_spot_console' | 'spot_waiting_list'; // Routes Spot Reporting uploads to OIC Spot Reporting Console
+  spotPublished?: boolean;     // True once published from Spot Reporting & Waiting Lists to Spot Admission
+  spotPublishedAt?: string;    // ISO timestamp when transferred to Spot Admission
+  spotListCategory?: SpotListCategory; // Provisionally Selected vs Waiting List in Spot Admission
+  spotAdmissionStatus?: SpotAdmissionStatus; // Selected, Admitted, or Denied to Take Admission
+  spotMeritRank?: number;      // 1-based Honours merit rank assigned on publish
+  spotPromotedFromWaitlist?: boolean; // True when promoted from Waiting List after a seat denial
+  spotSeatTransferredFrom?: string;   // Candidate name/barcode whose denied seat was transferred to this student
+  spotSeatTransferredTo?: string;     // Candidate name/barcode who received this student's vacated seat
+  spotSeatTransferredToId?: string;   // Record ID of the candidate who received this student's vacated seat
   notes?: string;
   updatedAt?: string;
 }

@@ -18,11 +18,12 @@ import {
   Megaphone,
   Upload,
   Paperclip,
+  UserCheck,
 } from 'lucide-react';
 import { AdminSession } from './AdminLoginModal';
 import { AdmissionNotice } from '../types/admission';
 
-export type NavTab = 'home' | 'selection' | 'spot' | 'guide' | 'admin' | 'oic' | 'oic_spot' | 'verification' | 'rollno';
+export type NavTab = 'home' | 'selection' | 'spot' | 'spot_admission' | 'guide' | 'admin' | 'oic' | 'oic_spot' | 'verification' | 'rollno';
 
 interface NavbarProps {
   currentUser: User | null;
@@ -34,6 +35,7 @@ interface NavbarProps {
   canAccessOicRollNo?: boolean;
   reportingCount?: number;
   spotReportingCount?: number;
+  spotAdmissionCount?: number;
   verifiedCount?: number;
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
@@ -58,6 +60,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   canAccessOicRollNo = false,
   reportingCount = 0,
   spotReportingCount = 0,
+  spotAdmissionCount = 0,
   verifiedCount = 0,
   activeTab,
   setActiveTab,
@@ -423,6 +426,34 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <span>Spot & Waiting Lists</span>
               </span>
               <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'spot' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleNavigate('spot_admission')}
+              className={`w-full text-left px-3 py-2.5 rounded-xl text-xs flex items-center justify-between transition-all cursor-pointer ${
+                activeTab === 'spot_admission'
+                  ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 font-bold shadow-sm'
+                  : 'text-cobalt-900 font-semibold hover:bg-cobalt-50'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <UserCheck className={`w-4 h-4 ${activeTab === 'spot_admission' ? 'text-cobalt-950' : 'text-cobalt-600'}`} />
+                <span>Spot Admission</span>
+              </span>
+              {spotAdmissionCount > 0 ? (
+                <span
+                  className={`text-[10px] font-mono font-bold tabular-nums px-2 py-0.5 rounded-md ${
+                    activeTab === 'spot_admission'
+                      ? 'bg-cobalt-950 text-acid-400'
+                      : 'bg-emerald-100 text-emerald-900'
+                  }`}
+                >
+                  {spotAdmissionCount}
+                </span>
+              ) : (
+                <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'spot_admission' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
+              )}
             </button>
 
             <button

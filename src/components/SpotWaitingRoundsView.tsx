@@ -12,6 +12,7 @@ import {
   exportSpotListToDocx,
   exportSpotListToPdf,
   formatDefaultNoticeDate,
+  getOfficialDepartmentTitle,
 } from '../utils/spotDocumentExporter';
 import {
   Search,
@@ -36,6 +37,8 @@ import {
   ListChecks,
   ChevronLeft,
   ChevronRight,
+  Send,
+  ArrowUpRight,
 } from 'lucide-react';
 
 interface SpotWaitingRoundsViewProps {
@@ -44,9 +47,11 @@ interface SpotWaitingRoundsViewProps {
   isAdmin?: boolean;
   canEdit?: boolean;
   onUpdateRecord?: (updated: MeritRecord) => Promise<void> | void;
+  onBatchUpdateRecords?: (updatedList: MeritRecord[]) => Promise<void> | void;
   onSaveVacancies?: (changedVacancies: VacancySeat[]) => Promise<void> | void;
   onSelectCandidate?: (candidate: MeritRecord) => void;
   onOpenAdmin: () => void;
+  onOpenSpotAdmission?: () => void;
 }
 
 type SortOption = 'rank' | 'percentage_desc' | 'name_asc' | 'honours_asc';
@@ -58,7 +63,9 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
   isAdmin = false,
   canEdit = false,
   onUpdateRecord,
+  onBatchUpdateRecords,
   onSaveVacancies,
+  onOpenSpotAdmission,
 }) => {
   const [activeTab, setActiveTab] = useState<ActiveViewTab>('list');
   const [selectedStream, setSelectedStream] = useState<string>('All');
@@ -82,6 +89,8 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
   const [includeEmptyDepartments, setIncludeEmptyDepartments] = useState<boolean>(true);
   const [previewPageIndex, setPreviewPageIndex] = useState<number>(0);
   const [isExportingDoc, setIsExportingDoc] = useState<boolean>(false);
+  const [isPublishingSpot, setIsPublishingSpot] = useState<boolean>(false);
+  const [publishBannerMessage, setPublishBannerMessage] = useState<string | null>(null);
 
   // Subject-wise Vacancy Manager Modal state
   const [isVacancyModalOpen, setIsVacancyModalOpen] = useState(false);
@@ -288,6 +297,141 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
       console.error('Failed to export Spot List PDF:', err);
     } finally {
       setIsExportingDoc(false);
+    }
+  };
+
+  // Publish Spot Reporting & Waiting Lists candidates into the Spot Admission section,
+  // splitting each Honours subject by its vacant seats into Provisionally Selected & Waiting List.
+  const handlePublishToSpotAdmission = async () => {
+    if (!isAdmin || !onBatchUpdateRecords || isPublishingSpot) return;
+
+    if (spotBaseRecords.length === 0) {
+      setPublishBannerMessage('No candidates available in Spot Reporting & Waiting Lists to publish.');
+      return;
+    }
+
+    setIsPublishingSpot(true);
+    try {
+      const nowIso = new Date().toISOString();
+
+      // Build normalized Honours -> vacantSeats lookup
+      const vacancyByDept = new Map<string, number>();
+      allVacancyRows.forEach((v) => {
+        if (v.subject) {
+          vacancyByDept.set(
+            getOfficialDepartmentTitle(v.subject),
+            Math.max(0, Number(v.vacantSeats) || 0)
+          );
+        }
+      });
+
+      // Group Spot Reporting & Waiting List records by normalized Honours department
+      const deptGroups = new Map<string, MeritRecord[]>();
+      spotBaseRecords.forEach((rec) => {
+        const deptKey = getOfficialDepartmentTitle(rec.majorSubject || rec.subject || '');
+        if (!deptGroups.has(deptKey)) {
+          deptGroups.set(deptKey, []);
+        }
+        deptGroups.get(deptKey)!.push(rec);
+      });
+
+      const updatedRecords: MeritRecord[] = [];
+      let totalSelected = 0;
+      let totalWaiting = 0;
+
+      deptGroups.forEach((candidates, deptKey) => {
+        const vacantSeats = vacancyByDept.get(deptKey) ?? 0;
+
+        // Sort strictly by merit: Mark (%) descending, then rank ascending, then name
+        const sorted = [...candidates].sort((a, b) => {
+          const pctA = typeof a.percentage === 'number' ? a.percentage : 0;
+          const pctB = typeof b.percentage === 'number' ? b.percentage : 0;
+          if (pctB !== pctA) return pctB - pctA;
+          const rankA = a.rank || 999999;
+          const rankB = b.rank || 999999;
+          if (rankA !== rankB) return rankA - rankB;
+          return (a.applicantName || a.name || '').localeCompare(b.applicantName || b.name || '');
+        });
+
+        // Separate already-denied / unreachable candidates so re-publishing never re-selects them
+        const vacatedIds = new Set(
+          sorted
+            .filter(
+              (c) =>
+                c.spotAdmissionStatus === 'Denied to Take Admission' ||
+                c.spotAdmissionStatus === 'Unreachable'
+            )
+            .map((c) => c.id)
+        );
+        const admittedIds = new Set(
+          sorted
+            .filter((c) => !vacatedIds.has(c.id) && c.spotAdmissionStatus === 'Admitted')
+            .map((c) => c.id)
+        );
+
+        // Assign active provisional slots: keep already-Admitted first, then fill up to vacantSeats in merit order
+        const selectedIds = new Set<string>(admittedIds);
+        for (const candidate of sorted) {
+          if (selectedIds.size >= vacantSeats) break;
+          if (vacatedIds.has(candidate.id) || selectedIds.has(candidate.id)) continue;
+          selectedIds.add(candidate.id);
+        }
+
+        sorted.forEach((candidate, idx) => {
+          const meritRank = idx + 1;
+
+          if (vacatedIds.has(candidate.id)) {
+            updatedRecords.push({
+              ...candidate,
+              spotPublished: true,
+              spotPublishedAt: candidate.spotPublishedAt || nowIso,
+              spotMeritRank: meritRank,
+              spotAdmissionStatus: candidate.spotAdmissionStatus,
+              updatedAt: nowIso,
+            });
+            return;
+          }
+
+          if (selectedIds.has(candidate.id)) {
+            totalSelected += 1;
+            const keepAdmitted = admittedIds.has(candidate.id);
+            updatedRecords.push({
+              ...candidate,
+              spotPublished: true,
+              spotPublishedAt: nowIso,
+              spotListCategory: 'provisionally_selected',
+              spotAdmissionStatus: keepAdmitted ? 'Admitted' : 'Selected',
+              spotMeritRank: meritRank,
+              status: keepAdmitted ? 'Admission Confirmed' : 'Spot Eligible',
+              updatedAt: nowIso,
+            });
+          } else {
+            totalWaiting += 1;
+            const { spotAdmissionStatus: _prevStatus, ...restCandidate } = candidate;
+            void _prevStatus;
+            updatedRecords.push({
+              ...restCandidate,
+              spotPublished: true,
+              spotPublishedAt: nowIso,
+              spotListCategory: 'waiting_list',
+              spotMeritRank: meritRank,
+              spotPromotedFromWaitlist: false,
+              status: 'Waiting',
+              updatedAt: nowIso,
+            });
+          }
+        });
+      });
+
+      await onBatchUpdateRecords(updatedRecords);
+      setPublishBannerMessage(
+        `Published ${updatedRecords.length} students across ${deptGroups.size} Honours to Spot Admission (${totalSelected} Provisionally Selected, ${totalWaiting} Waiting List).`
+      );
+    } catch (err) {
+      console.error('Failed to publish Spot Admission list:', err);
+      setPublishBannerMessage('Unable to publish Spot Admission data right now. Please try again.');
+    } finally {
+      setIsPublishingSpot(false);
     }
   };
 
@@ -580,6 +724,34 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
           </button>
         </div>
       )}
+      {publishBannerMessage && (
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-emerald-50 border-2 border-emerald-400 text-emerald-950 rounded-xl px-4 py-3 text-xs font-semibold shadow-sm">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{publishBannerMessage}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {onOpenSpotAdmission && (
+              <button
+                type="button"
+                onClick={onOpenSpotAdmission}
+                className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer transition-colors shadow-xs"
+              >
+                <span>Open Spot Admission</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setPublishBannerMessage(null)}
+              className="text-emerald-700 hover:text-emerald-950 p-0.5 rounded cursor-pointer"
+              aria-label="Dismiss publish banner"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
       {/* Header and Controls */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-3 border-b border-cobalt-500/40">
         <div>
@@ -648,27 +820,20 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
             }`}
           >
             <FileText className="w-3.5 h-3.5" />
-            <span>Export Docs</span>
+            <span>Export Document</span>
           </button>
 
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === 'export_pdf'}
-            onClick={() => {
-              setExportStreamScope(selectedStream);
-              setExportHonoursScope(selectedHonours);
-              setPreviewPageIndex(0);
-              setActiveTab('export_pdf');
-            }}
-            className={`px-4 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center gap-1.5 cursor-pointer ${
-              activeTab === 'export_pdf'
-                ? 'bg-gradient-to-r from-acid-400 to-acid-500 text-cobalt-950 shadow-sm'
-                : 'text-snow-50 hover:bg-cobalt-800/70'
-            }`}
+            aria-selected={false}
+            disabled={isPublishingSpot || spotBaseRecords.length === 0}
+            onClick={handlePublishToSpotAdmission}
+            className="px-4 py-2 rounded-lg text-xs font-bold transition-all inline-flex items-center gap-1.5 cursor-pointer bg-emerald-500 hover:bg-emerald-400 text-cobalt-950 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+            title="Transfer Spot Reporting & Waiting Lists candidates into Spot Admission (Provisionally Selected & Waiting List)"
           >
-            <FileDown className="w-3.5 h-3.5" />
-            <span>Export PDF</span>
+            <Send className="w-3.5 h-3.5" />
+            <span>{isPublishingSpot ? 'Publishing...' : 'Publish'}</span>
           </button>
         </div>
       )}

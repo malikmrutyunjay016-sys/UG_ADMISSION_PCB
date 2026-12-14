@@ -145,6 +145,14 @@ service cloud.firestore {
       allow delete: if isValidId(vacancyId);
     }
 
+    // Subject-wise seat vacancy overrides managed by Admin exclusively for Spot Admission
+    match /spot_admission_vacancies/{vacancyId} {
+      allow get: if isValidId(vacancyId);
+      allow list: if true;
+      allow create, update: if isValidId(vacancyId) && isValidSpotVacancy(incoming());
+      allow delete: if isValidId(vacancyId);
+    }
+
     // Student Applications & Document Uploads
     match /student_applications/{applicationId} {
       allow get: if isValidId(applicationId) && (isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid));

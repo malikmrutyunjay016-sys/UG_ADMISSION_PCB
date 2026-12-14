@@ -45,6 +45,7 @@ import { AdmissionNoticesModal } from './components/AdmissionNoticesModal';
 import { HeroSection } from './components/HeroSection';
 import { SelectionRoundsView } from './components/SelectionRoundsView';
 import { SpotWaitingRoundsView } from './components/SpotWaitingRoundsView';
+import { SpotAdmissionView } from './components/SpotAdmissionView';
 import { GuidelinesSection } from './components/GuidelinesSection';
 import { AdminPortal } from './components/AdminPortal';
 import { AdminLoginModal, AdminSession } from './components/AdminLoginModal';
@@ -115,6 +116,21 @@ export default function App() {
       // ignore
     }
     return VACANCY_DATA;
+  });
+
+  // Independent vacancy overrides applied ONLY to the Spot Admission section
+  const SPOT_ADMISSION_VACANCIES_STORAGE_KEY = 'pcb_spot_admission_vacancies';
+  const [spotAdmissionVacancies, setSpotAdmissionVacancies] = useState<VacancySeat[]>(() => {
+    try {
+      const saved = localStorage.getItem(SPOT_ADMISSION_VACANCIES_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
   });
 
   // Admission Notices (synced with Firestore + localStorage fallback)
@@ -215,6 +231,14 @@ export default function App() {
 
   // Total count of verified applicants transferred to OIC Roll Number Console
   const verifiedApplicantsCount = meritRecords.filter(isVerifiedForRollAllotment).length;
+
+  // Total count of published Spot Admission candidates
+  const spotAdmissionPublishedCount = meritRecords.filter(
+    (r) =>
+      isSpotRoundType(r.roundType) &&
+      r.spotDestination !== 'oic_spot_console' &&
+      r.spotPublished === true
+  ).length;
 
   const handleAdminLoginSuccess = (session: AdminSession) => {
     setAdminSession(session);
@@ -520,6 +544,34 @@ export default function App() {
     }
   }, []);
 
+  // Firestore sync for Spot Admission-only vacancy overrides (bounded to 100 subjects)
+  useEffect(() => {
+    try {
+      const admissionVacanciesQuery = query(collection(db, 'spot_admission_vacancies'), limit(100));
+      const unsubscribe = onSnapshot(
+        admissionVacanciesQuery,
+        (snapshot) => {
+          const loaded = snapshot.docs.map((d) => ({
+            ...(d.data() as VacancySeat),
+            id: d.id,
+          }));
+          setSpotAdmissionVacancies(loaded);
+          try {
+            localStorage.setItem(SPOT_ADMISSION_VACANCIES_STORAGE_KEY, JSON.stringify(loaded));
+          } catch {
+            // ignore
+          }
+        },
+        (error) => {
+          console.warn('Spot admission vacancies listener notice:', error.message);
+        }
+      );
+      return () => unsubscribe();
+    } catch (err) {
+      console.warn('Failed to attach spot admission vacancies listener:', err);
+    }
+  }, []);
+
   // Admin: Add or import records from Excel (deduplicated for Selection Rounds; keeps duplicates for Spot Reporting)
   const handleAddRecords = async (newRecords: MeritRecord[], replaceExisting = false) => {
     if (!newRecords || newRecords.length === 0) return;
@@ -714,7 +766,10 @@ export default function App() {
       const writePromises = withTimeList.map((rec) => {
         const safeDocId = getSafeDocId(rec);
         const docRef = doc(db, 'merit_records', safeDocId);
-        return setDoc(docRef, rec, { merge: true });
+        const sanitized = Object.fromEntries(
+          Object.entries(rec).filter(([, value]) => value !== undefined)
+        );
+        return setDoc(docRef, sanitized, { merge: true });
       });
       await Promise.all(writePromises);
     } catch (error) {
@@ -820,6 +875,84 @@ export default function App() {
       await batch.commit();
     } catch (error) {
       console.warn('Firestore spot vacancies save warning:', error);
+      throw error;
+    }
+  };
+
+  // Admin: Persist Spot Admission-only subject vacancy overrides (never modifies Spot Reporting & Waiting Lists)
+  const handleSaveSpotAdmissionVacancies = async (changedVacancies: VacancySeat[]) => {
+    if (!changedVacancies || changedVacancies.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    const updatedBy = (
+      adminSession?.name ||
+      currentUser?.displayName ||
+      currentUser?.email ||
+      'Admission Admin'
+    ).slice(0, 128);
+
+    const sanitizedList: VacancySeat[] = changedVacancies
+      .map((item) => {
+        const cleanSubject = (item.subject || '').trim().slice(0, 160);
+        if (!cleanSubject) return null;
+        const docId = (item.id && /^[a-zA-Z0-9_\-]+$/.test(item.id)
+          ? item.id
+          : getVacancyDocId(cleanSubject)
+        ).slice(0, 128);
+        const validStream =
+          item.stream === 'Science' ||
+          item.stream === 'Arts' ||
+          item.stream === 'Commerce' ||
+          item.stream === 'Self-Financing'
+            ? item.stream
+            : 'Science';
+        const safeVacant = Math.max(0, Math.min(9999, Math.floor(Number(item.vacantSeats) || 0)));
+        const safeTotal = Math.max(
+          safeVacant,
+          Math.min(9999, Math.floor(Number(item.totalSeats) || safeVacant))
+        );
+        const safeAdmitted = Math.max(0, Math.min(9999, Math.floor(Number(item.admittedSeats) || 0)));
+        const safeCutoff = Math.max(0, Math.min(100, Number(item.cutoffPercentage) || 0));
+
+        return {
+          id: docId,
+          stream: validStream,
+          subject: cleanSubject,
+          totalSeats: safeTotal,
+          admittedSeats: safeAdmitted,
+          vacantSeats: safeVacant,
+          cutoffPercentage: safeCutoff,
+          updatedAt: nowIso,
+          updatedBy,
+        } as VacancySeat;
+      })
+      .filter((x): x is VacancySeat => x !== null);
+
+    if (sanitizedList.length === 0) return;
+
+    setSpotAdmissionVacancies((prev) => {
+      const byId = new Map(prev.map((v) => [v.id || getVacancyDocId(v.subject), v]));
+      sanitizedList.forEach((u) => {
+        byId.set(u.id!, u);
+      });
+      const next = Array.from(byId.values());
+      try {
+        localStorage.setItem(SPOT_ADMISSION_VACANCIES_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+
+    try {
+      const batch = writeBatch(db);
+      sanitizedList.forEach((item) => {
+        const docRef = doc(db, 'spot_admission_vacancies', item.id!);
+        batch.set(docRef, item, { merge: true });
+      });
+      await batch.commit();
+    } catch (error) {
+      console.warn('Firestore spot admission vacancies save warning:', error);
       throw error;
     }
   };
@@ -1091,6 +1224,7 @@ export default function App() {
         canAccessOicRollNo={canAccessOicRollNo}
         reportingCount={reportingApplicantsCount}
         spotReportingCount={spotReportingCount}
+        spotAdmissionCount={spotAdmissionPublishedCount}
         verifiedCount={verifiedApplicantsCount}
         activeTab={activeTab}
         setActiveTab={(tab) => setActiveTab(tab)}
@@ -1159,8 +1293,34 @@ export default function App() {
               isAdmin={isAdmin}
               canEdit={canAccessOicSpotReporting}
               onUpdateRecord={handleUpdateRecord}
+              onBatchUpdateRecords={handleBatchUpdateRecords}
               onSaveVacancies={handleSaveVacancies}
               onOpenAdmin={() => setActiveTab('admin')}
+              onOpenSpotAdmission={() => setActiveTab('spot_admission')}
+            />
+          </div>
+        )}
+
+        {/* Spot Admission View (Provisionally Selected & Waiting List with Automatic Seat Transfer) */}
+        {activeTab === 'spot_admission' && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fadeIn space-y-6">
+            <div className="flex items-center justify-between border-b border-cobalt-500/40 pb-3">
+              <button
+                onClick={() => setActiveTab('home')}
+                className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-snow-50 to-snow-200 hover:from-acid-300 hover:to-acid-400 active:from-acid-400 active:to-acid-500 text-cobalt-900 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
+              >
+                ← Back to Home
+              </button>
+            </div>
+            <SpotAdmissionView
+              records={meritRecords}
+              vacancies={vacancies}
+              spotAdmissionVacancies={spotAdmissionVacancies}
+              isAdmin={isAdmin}
+              canManage={isAdmin || canAccessOicSpotReporting}
+              onBatchUpdateRecords={handleBatchUpdateRecords}
+              onSaveSpotAdmissionVacancies={handleSaveSpotAdmissionVacancies}
+              onOpenSpotLists={() => setActiveTab('spot')}
             />
           </div>
         )}

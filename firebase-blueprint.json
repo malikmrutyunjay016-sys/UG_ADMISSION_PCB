@@ -138,6 +138,10 @@
     "/spot_vacancies/{vacancyId}": {
       "schema": { "$ref": "#/entities/spotVacancy" },
       "description": "Subject-wise spot seat vacancies managed by Admin for Spot Reporting & Waiting Lists"
+    },
+    "/spot_admission_vacancies/{vacancyId}": {
+      "schema": { "$ref": "#/entities/spotVacancy" },
+      "description": "Subject-wise seat vacancy overrides managed by Admin exclusively for the Spot Admission section"
     }
   }
 }
