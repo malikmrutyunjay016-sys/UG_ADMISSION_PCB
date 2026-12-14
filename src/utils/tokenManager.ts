@@ -598,3 +598,35 @@ export function isMarkedReportedByOic(record: MeritRecord | null | undefined): b
 
   return false;
 }
+
+/**
+ * Determines whether a candidate belongs in the Verification Officer Console:
+ * 1. Selection Round applicants actively marked Reported in OIC Reporting Console.
+ * 2. Published Spot Admission candidates in Provisionally Selected with Selected (or Admitted) status
+ *    — excluding Waiting List, Denied to Take Admission, and Unreachable candidates.
+ */
+export function isEligibleForVerificationConsole(record: MeritRecord | null | undefined): boolean {
+  if (!record) return false;
+
+  if (!isSpotRoundType(record.roundType)) {
+    return isMarkedReportedByOic(record);
+  }
+
+  if (record.spotDestination === 'oic_spot_console' || record.spotPublished !== true) {
+    return false;
+  }
+
+  if (
+    record.spotAdmissionStatus === 'Denied to Take Admission' ||
+    record.spotAdmissionStatus === 'Unreachable'
+  ) {
+    return false;
+  }
+
+  return (
+    record.spotListCategory === 'provisionally_selected' &&
+    (record.spotAdmissionStatus === 'Selected' ||
+      record.spotAdmissionStatus === 'Admitted' ||
+      !record.spotAdmissionStatus)
+  );
+}

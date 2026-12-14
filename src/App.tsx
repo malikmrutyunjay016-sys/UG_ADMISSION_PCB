@@ -30,7 +30,7 @@ import {
   getVacancyDocId,
   mergeVacanciesWithCatalog,
 } from './data/seedData';
-import { syncRecordsWithLedger, isMarkedReportedByOic, clearTokenLedger } from './utils/tokenManager';
+import { syncRecordsWithLedger, isEligibleForVerificationConsole, clearTokenLedger } from './utils/tokenManager';
 import { syncRecordMilestones } from './utils/milestoneManager';
 import { getRecordPhase, isSpotRoundType } from './utils/phaseRoundUtils';
 import {
@@ -221,10 +221,8 @@ export default function App() {
     (currentUser && currentUser.email?.toLowerCase().includes('rollno') && currentUser.email?.endsWith('@panchayatcollege.ac.in'))
   );
 
-  // Total count of applicants marked reported in OIC reporting console for Verification Console badge indicator
-  const reportingApplicantsCount = meritRecords.filter(
-    (r) => isMarkedReportedByOic(r) && !isSpotRoundType(r.roundType)
-  ).length;
+  // Total count of applicants eligible for Verification Officer Console (OIC reported + published Spot Admission selected)
+  const reportingApplicantsCount = meritRecords.filter(isEligibleForVerificationConsole).length;
 
   // Total count of candidates in OIC Spot Reporting Console
   const spotReportingCount = meritRecords.filter((r) => isSpotRoundType(r.roundType)).length;
@@ -732,7 +730,10 @@ export default function App() {
     try {
       const safeDocId = getSafeDocId(updatedWithTime);
       const docRef = doc(db, 'merit_records', safeDocId);
-      await setDoc(docRef, updatedWithTime, { merge: true });
+      const sanitized = Object.fromEntries(
+        Object.entries(updatedWithTime).filter(([, v]) => v !== undefined)
+      );
+      await setDoc(docRef, sanitized, { merge: true });
     } catch (error) {
       console.warn('Firestore update warning:', error);
     }

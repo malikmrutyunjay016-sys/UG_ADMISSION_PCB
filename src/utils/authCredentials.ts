@@ -235,8 +235,24 @@ export function verifyOfficerLogin(loginId: string, passwordInput: string): Offi
  * Filter candidates transferred to OIC Roll Number Console.
  * An applicant's data is transferred to this section when they are verified in the Verification Officer Console.
  */
-export function isVerifiedForRollAllotment(r: { status?: string; notes?: string; rollNumber?: string }): boolean {
+export function isVerifiedForRollAllotment(r: {
+  status?: string;
+  notes?: string;
+  rollNumber?: string;
+  spotPublished?: boolean;
+  spotListCategory?: string;
+  spotAdmissionStatus?: string;
+}): boolean {
   if (r.status === 'Rejected') return false;
+  if (
+    r.spotAdmissionStatus === 'Denied to Take Admission' ||
+    r.spotAdmissionStatus === 'Unreachable'
+  ) {
+    return false;
+  }
+  if (r.spotPublished && r.spotListCategory === 'waiting_list') {
+    return false;
+  }
   return (
     r.status === 'Reported & Verified' ||
     r.status === 'Admission Confirmed' ||

@@ -467,6 +467,13 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
             ? `${nextEligible.applicantName || nextEligible.name} (${nextEligible.barcodeNumber})`
             : 'No waiting-list candidate remaining',
           spotSeatTransferredToId: nextEligible ? nextEligible.id : '',
+          ...(wasAdmitted
+            ? {
+                rollNumber: '',
+                rollAllottedAt: '',
+                rollAllottedBy: '',
+              }
+            : {}),
           status: nextStatus === 'Unreachable' ? 'Absent' : 'Rejected',
           updatedAt: nowIso,
         };
@@ -481,6 +488,7 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
             spotAdmissionStatus: 'Selected',
             spotPromotedFromWaitlist: true,
             spotSeatTransferredFrom: `${studentName} (${student.barcodeNumber})`,
+            reportingDate: nextEligible.reportingDate || nowIso.split('T')[0],
             status: 'Spot Eligible',
             updatedAt: nowIso,
           };
@@ -489,7 +497,7 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
           await onBatchUpdateRecords(batchUpdates);
           setStatusFeedback({
             type: 'transfer',
-            message: `Seat transferred in ${deptDisplay}: ${studentName} (${student.barcodeNumber}) marked "${nextStatus}" → ${promotedName} (${nextEligible.barcodeNumber}, ${nextEligible.percentage.toFixed(2)}%) automatically promoted from Waiting List to Provisionally Selected.${vacancyRestoreNote}`,
+            message: `Seat transferred in ${deptDisplay}: ${studentName} (${student.barcodeNumber}) marked "${nextStatus}" → ${promotedName} (${nextEligible.barcodeNumber}, ${nextEligible.percentage.toFixed(2)}%) automatically promoted from Waiting List to Provisionally Selected & sent to Verification Console.${vacancyRestoreNote}`,
           });
         } else {
           await onBatchUpdateRecords(batchUpdates);
@@ -499,11 +507,27 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
           });
         }
       } else {
+        const wasVerified =
+          student.status === 'Reported & Verified' ||
+          Boolean(student.rollNumber) ||
+          Boolean(student.notes?.toLowerCase().includes('verified'));
         const updatedRecord: MeritRecord = {
           ...student,
           spotListCategory: 'provisionally_selected',
           spotAdmissionStatus: nextStatus,
-          status: nextStatus === 'Admitted' ? 'Admission Confirmed' : 'Spot Eligible',
+          status:
+            nextStatus === 'Admitted'
+              ? 'Admission Confirmed'
+              : wasVerified
+              ? 'Reported & Verified'
+              : 'Spot Eligible',
+          ...(nextStatus === 'Selected' && currentStatus === 'Admitted'
+            ? {
+                rollNumber: '',
+                rollAllottedAt: '',
+                rollAllottedBy: '',
+              }
+            : {}),
           updatedAt: nowIso,
         };
         await onBatchUpdateRecords([updatedRecord]);
@@ -1599,6 +1623,19 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-600 text-white font-bold inline-flex items-center gap-1">
                                                 <ArrowRightLeft className="w-2.5 h-2.5" />
                                                 <span>Promoted from Waitlist</span>
+                                              </span>
+                                            )}
+                                            {student.status === 'Reported & Verified' &&
+                                              !isAdmitted &&
+                                              !isVacated && (
+                                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-cobalt-700 text-snow-50 font-bold inline-flex items-center gap-1">
+                                                  <CheckCircle2 className="w-2.5 h-2.5 text-acid-300" />
+                                                  <span>Verified · Sent to Roll No</span>
+                                                </span>
+                                              )}
+                                            {student.rollNumber && !isVacated && (
+                                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-700 text-white font-mono font-bold">
+                                                Roll No: {student.rollNumber}
                                               </span>
                                             )}
                                           </div>

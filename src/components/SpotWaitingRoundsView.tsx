@@ -398,6 +398,7 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
           if (selectedIds.has(candidate.id)) {
             totalSelected += 1;
             const keepAdmitted = admittedIds.has(candidate.id);
+            const keepVerified = !keepAdmitted && candidate.status === 'Reported & Verified';
             updatedRecords.push({
               ...candidate,
               spotPublished: true,
@@ -405,7 +406,12 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
               spotListCategory: 'provisionally_selected',
               spotAdmissionStatus: keepAdmitted ? 'Admitted' : 'Selected',
               spotMeritRank: meritRank,
-              status: keepAdmitted ? 'Admission Confirmed' : 'Spot Eligible',
+              reportingDate: candidate.reportingDate || nowIso.split('T')[0],
+              status: keepAdmitted
+                ? 'Admission Confirmed'
+                : keepVerified
+                ? 'Reported & Verified'
+                : 'Spot Eligible',
               updatedAt: nowIso,
             });
           } else {
@@ -435,7 +441,7 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
       }
       await onBatchUpdateRecords(updatedRecords);
       setPublishBannerMessage(
-        `Published ${updatedRecords.length} students and updated vacancies across ${deptGroups.size} Honours in Spot Admission (${totalSelected} Provisionally Selected, ${totalWaiting} Waiting List).`
+        `Published ${updatedRecords.length} students and updated vacancies across ${deptGroups.size} Honours in Spot Admission (${totalSelected} Provisionally Selected sent to Verification Console, ${totalWaiting} Waiting List).`
       );
     } catch (err) {
       console.error('Failed to publish Spot Admission list:', err);

@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { MeritRecord } from '../types/admission';
 import { exportCandidatesToExcel } from '../utils/excelParser';
-import { isMarkedReportedByOic } from '../utils/tokenManager';
+import { isEligibleForVerificationConsole } from '../utils/tokenManager';
 import { isSpotRoundType } from '../utils/phaseRoundUtils';
 import { syncRecordMilestones } from '../utils/milestoneManager';
 import { AdminSession } from './AdminLoginModal';
@@ -119,7 +119,7 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
   };
 
   const reportingApplicants = useMemo(() => {
-    return records.filter((r) => isMarkedReportedByOic(r) && !isSpotRoundType(r.roundType));
+    return records.filter(isEligibleForVerificationConsole);
   }, [records]);
 
   const availableDates = useMemo(() => {
@@ -137,7 +137,7 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
         if (streamFilter !== 'All' && r.stream !== streamFilter) return false;
 
         if (statusFilter !== 'All') {
-          if (statusFilter === 'Pending' && r.status !== 'Reported') return false;
+          if (statusFilter === 'Pending' && r.status !== 'Reported' && r.status !== 'Spot Eligible') return false;
           if (statusFilter === 'Verified' && r.status !== 'Reported & Verified') return false;
           if (statusFilter === 'Confirmed' && r.status !== 'Admission Confirmed') return false;
           if (statusFilter === 'Flagged' && !isCandidateFlagged(r)) return false;
@@ -361,11 +361,21 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
     setIsSubmitting(true);
     const now = new Date();
     const officerDesc = adminSession ? `${adminSession.name}` : 'Verifying Officer';
+    const isSpotAdmission = isSpotRoundType(candidate.roundType) && candidate.spotPublished === true;
     const updated = syncRecordMilestones(
       {
         ...candidate,
-        status: 'Reported',
-        notes: `Verification reset to Reported queue by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`,
+        status: isSpotAdmission ? 'Spot Eligible' : 'Reported',
+        ...(isSpotAdmission
+          ? {
+              spotListCategory: 'provisionally_selected' as const,
+              spotAdmissionStatus: 'Selected' as const,
+              rollNumber: '',
+              rollAllottedAt: '',
+              rollAllottedBy: '',
+            }
+          : {}),
+        notes: `Verification reset to ${isSpotAdmission ? 'Spot Admission Verification' : 'Reported'} queue by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`,
         updatedAt: now.toISOString(),
       },
       candidate
@@ -668,8 +678,8 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
                   <tr
                     key={candidate.id || candidate.barcodeNumber}
                     className={`hover:bg-cobalt-50/70 transition-colors ${
-                      denyingAdmissionCandidate?.barcodeNumber === candidate.barcodeNumber ||
-                      reportingErrorCandidate?.barcodeNumber === candidate.barcodeNumber
+                      denyingAdmissionCandidate?.id === candidate.id ||
+                      reportingErrorCandidate?.id === candidate.id
                         ? 'bg-cobalt-50'
                         : ''
                     }`}
@@ -706,8 +716,15 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
                     </td>
 
                     <td className="py-2.5 px-3">
-                      <div className="font-semibold text-cobalt-950 font-sans text-xs">
-                        {candidate.applicantName || candidate.name}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold text-cobalt-950 font-sans text-xs">
+                          {candidate.applicantName || candidate.name}
+                        </span>
+                        {isSpotRoundType(candidate.roundType) && candidate.spotPublished && (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-emerald-100 text-emerald-900 border border-emerald-300">
+                            Spot Admission
+                          </span>
+                        )}
                       </div>
                       {candidate.mobileNumber && (
                         <div className="text-[10px] text-cobalt-700 font-mono flex items-center gap-1 mt-0.5">
@@ -909,8 +926,15 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
                         </td>
 
                         <td className="py-2 px-3">
-                          <div className="font-semibold text-cobalt-950 font-sans text-xs">
-                            {candidate.applicantName || candidate.name}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-cobalt-950 font-sans text-xs">
+                              {candidate.applicantName || candidate.name}
+                            </span>
+                            {isSpotRoundType(candidate.roundType) && candidate.spotPublished && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                Spot Admission
+                              </span>
+                            )}
                           </div>
                           {candidate.mobileNumber && (
                             <div className="text-[10px] text-cobalt-700 font-mono flex items-center gap-1 mt-0.5">

@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { MeritRecord } from '../types/admission';
 import { isVerifiedForRollAllotment } from '../utils/authCredentials';
+import { isSpotRoundType } from '../utils/phaseRoundUtils';
 import { syncRecordMilestones } from '../utils/milestoneManager';
 import { exportCandidatesToExcel } from '../utils/excelParser';
 import {
@@ -255,13 +256,22 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
     const now = new Date();
     const officerDesc = adminSession ? `${adminSession.name} (${adminSession.desk || 'OIC Roll No'})` : 'OIC Roll Number';
 
+    const isSpotAdmission =
+      isSpotRoundType(allottingCandidate.roundType) && allottingCandidate.spotPublished === true;
+
     const updated = syncRecordMilestones(
       {
         ...allottingCandidate,
         rollNumber: rollTrimmed,
         rollAllottedAt: now.toISOString(),
         rollAllottedBy: officerDesc,
-        status: isConfirmAdmissionOnAllot ? 'Admission Confirmed' : allottingCandidate.status,
+        status: isSpotAdmission || isConfirmAdmissionOnAllot ? 'Admission Confirmed' : allottingCandidate.status,
+        ...(isSpotAdmission
+          ? {
+              spotListCategory: 'provisionally_selected' as const,
+              spotAdmissionStatus: 'Admitted' as const,
+            }
+          : {}),
         notes: `${allottingCandidate.notes || ''} | Roll No ${rollTrimmed} allotted by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`.trim(),
         updatedAt: now.toISOString(),
       },
@@ -277,7 +287,9 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
       }
       setNotification({
         type: 'success',
-        message: `College Roll No ${rollTrimmed} successfully allotted to ${allottingCandidate.applicantName || allottingCandidate.name}!`,
+        message: isSpotAdmission
+          ? `College Roll No ${rollTrimmed} allotted to ${allottingCandidate.applicantName || allottingCandidate.name} & status automatically updated to Admitted in Spot Admission!`
+          : `College Roll No ${rollTrimmed} successfully allotted to ${allottingCandidate.applicantName || allottingCandidate.name}!`,
       });
       setAllottingCandidate(null);
       setTimeout(() => setNotification(null), 4000);
@@ -299,6 +311,9 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
     const now = new Date();
     const officerDesc = adminSession ? `${adminSession.name}` : 'OIC Roll Number';
 
+    const isSpotAdmission =
+      isSpotRoundType(candidate.roundType) && candidate.spotPublished === true;
+
     const updated = syncRecordMilestones(
       {
         ...candidate,
@@ -306,6 +321,12 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
         rollAllottedAt: now.toISOString(),
         rollAllottedBy: officerDesc,
         status: 'Admission Confirmed',
+        ...(isSpotAdmission
+          ? {
+              spotListCategory: 'provisionally_selected' as const,
+              spotAdmissionStatus: 'Admitted' as const,
+            }
+          : {}),
         notes: `${candidate.notes || ''} | Roll No ${suggested} allotted by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`.trim(),
         updatedAt: now.toISOString(),
       },
@@ -322,7 +343,9 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
       }
       setNotification({
         type: 'success',
-        message: `Roll No ${suggested} (${getStreamDefinition(streamKey).label}) allotted & Admission Confirmed for ${candidate.applicantName || candidate.name}.`,
+        message: isSpotAdmission
+          ? `Roll No ${suggested} (${getStreamDefinition(streamKey).label}) allotted to ${candidate.applicantName || candidate.name} & updated as Admitted in Spot Admission.`
+          : `Roll No ${suggested} (${getStreamDefinition(streamKey).label}) allotted & Admission Confirmed for ${candidate.applicantName || candidate.name}.`,
       });
       setTimeout(() => setNotification(null), 4000);
     } catch {
@@ -337,6 +360,9 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
     const now = new Date();
     const officerDesc = adminSession ? `${adminSession.name}` : 'OIC Roll Number';
 
+    const isSpotAdmission =
+      isSpotRoundType(candidate.roundType) && candidate.spotPublished === true;
+
     const updated = syncRecordMilestones(
       {
         ...candidate,
@@ -344,6 +370,12 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
         rollAllottedAt: '',
         rollAllottedBy: '',
         status: 'Reported & Verified',
+        ...(isSpotAdmission
+          ? {
+              spotListCategory: 'provisionally_selected' as const,
+              spotAdmissionStatus: 'Selected' as const,
+            }
+          : {}),
         notes: `Roll Number allotment revoked by ${officerDesc} on ${now.toLocaleDateString('en-IN')}. Returned to unallotted verified queue.`,
         updatedAt: now.toISOString(),
       },
@@ -354,7 +386,9 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
       await onUpdateRecord(updated);
       setNotification({
         type: 'success',
-        message: `Roll number for ${candidate.applicantName || candidate.name} revoked. Candidate returned to Unallotted list.`,
+        message: isSpotAdmission
+          ? `Roll number for ${candidate.applicantName || candidate.name} revoked. Status reverted to Selected in Spot Admission & vacancy restored.`
+          : `Roll number for ${candidate.applicantName || candidate.name} revoked. Candidate returned to Unallotted list.`,
       });
       setTimeout(() => setNotification(null), 4000);
     } catch {
@@ -398,6 +432,9 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
           [streamKey]: updatedCounter,
         };
 
+        const isSpotAdmission =
+          isSpotRoundType(cand.roundType) && cand.spotPublished === true;
+
         updatedBatch.push(
           syncRecordMilestones(
             {
@@ -406,6 +443,12 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
               rollAllottedAt: now.toISOString(),
               rollAllottedBy: officerDesc,
               status: 'Admission Confirmed',
+              ...(isSpotAdmission
+                ? {
+                    spotListCategory: 'provisionally_selected' as const,
+                    spotAdmissionStatus: 'Admitted' as const,
+                  }
+                : {}),
               notes: `${cand.notes || ''} | Batch Roll No ${rollVal} allotted by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`.trim(),
               updatedAt: now.toISOString(),
             },
@@ -426,9 +469,16 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
         await onSaveRollCounters(workingCounters);
       }
 
+      const spotUpdatedCount = updatedBatch.filter(
+        (r) => isSpotRoundType(r.roundType) && r.spotPublished === true
+      ).length;
+
       setNotification({
         type: 'success',
-        message: `Successfully batch allotted roll numbers continuing from stream counters & confirmed admission for ${unassigned.length} verified candidates!`,
+        message:
+          spotUpdatedCount > 0
+            ? `Successfully batch allotted roll numbers & confirmed admission for ${unassigned.length} verified candidates (${spotUpdatedCount} automatically marked Admitted in Spot Admission)!`
+            : `Successfully batch allotted roll numbers continuing from stream counters & confirmed admission for ${unassigned.length} verified candidates!`,
       });
       setIsBatchAutoAllotOpen(false);
       setTimeout(() => setNotification(null), 5000);
@@ -708,7 +758,7 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
                     <tr
                       key={candidate.id || candidate.barcodeNumber}
                       className={`hover:bg-cobalt-50/70 transition-colors ${
-                        allottingCandidate?.barcodeNumber === candidate.barcodeNumber ? 'bg-cobalt-50' : ''
+                        allottingCandidate?.id === candidate.id ? 'bg-cobalt-50' : ''
                       }`}
                     >
                       <td className="py-2.5 px-3.5 text-center">
@@ -743,8 +793,15 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
                       </td>
 
                       <td className="py-2.5 px-3">
-                        <div className="font-semibold text-cobalt-950 font-sans text-xs">
-                          {candidate.applicantName || candidate.name}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-semibold text-cobalt-950 font-sans text-xs">
+                            {candidate.applicantName || candidate.name}
+                          </span>
+                          {isSpotRoundType(candidate.roundType) && candidate.spotPublished && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider bg-emerald-100 text-emerald-900 border border-emerald-300">
+                              Spot Admission
+                            </span>
+                          )}
                         </div>
                         {candidate.mobileNumber && (
                           <div className="text-[10px] text-cobalt-700 font-mono flex items-center gap-1 mt-0.5">
