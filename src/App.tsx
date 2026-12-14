@@ -957,6 +957,39 @@ export default function App() {
     }
   };
 
+  // Admin: Reset Spot Admission-only vacancy overrides when Publish is clicked in Spot Reporting & Waiting Lists
+  const handleClearSpotAdmissionVacancies = async () => {
+    const existingOverrides = [...spotAdmissionVacancies];
+    setSpotAdmissionVacancies([]);
+    try {
+      localStorage.removeItem(SPOT_ADMISSION_VACANCIES_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+
+    try {
+      await deleteFirestoreCollection('spot_admission_vacancies');
+      if (existingOverrides.length > 0) {
+        const ids = Array.from(
+          new Set(
+            existingOverrides
+              .map((v) => v.id || getVacancyDocId(v.subject))
+              .filter(Boolean)
+          )
+        );
+        for (let i = 0; i < ids.length; i += 400) {
+          const batch = writeBatch(db);
+          ids.slice(i, i + 400).forEach((docId) =>
+            batch.delete(doc(db, 'spot_admission_vacancies', docId))
+          );
+          await batch.commit();
+        }
+      }
+    } catch (error) {
+      console.warn('Firestore spot admission vacancies reset warning:', error);
+    }
+  };
+
   // Admin: Delete record
   const handleDeleteRecord = async (id: string) => {
     const target =
@@ -1295,6 +1328,7 @@ export default function App() {
               onUpdateRecord={handleUpdateRecord}
               onBatchUpdateRecords={handleBatchUpdateRecords}
               onSaveVacancies={handleSaveVacancies}
+              onResetSpotAdmissionVacancies={handleClearSpotAdmissionVacancies}
               onOpenAdmin={() => setActiveTab('admin')}
               onOpenSpotAdmission={() => setActiveTab('spot_admission')}
             />

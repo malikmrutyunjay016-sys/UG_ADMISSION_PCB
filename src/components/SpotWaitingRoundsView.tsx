@@ -49,6 +49,7 @@ interface SpotWaitingRoundsViewProps {
   onUpdateRecord?: (updated: MeritRecord) => Promise<void> | void;
   onBatchUpdateRecords?: (updatedList: MeritRecord[]) => Promise<void> | void;
   onSaveVacancies?: (changedVacancies: VacancySeat[]) => Promise<void> | void;
+  onResetSpotAdmissionVacancies?: () => Promise<void> | void;
   onSelectCandidate?: (candidate: MeritRecord) => void;
   onOpenAdmin: () => void;
   onOpenSpotAdmission?: () => void;
@@ -65,6 +66,7 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
   onUpdateRecord,
   onBatchUpdateRecords,
   onSaveVacancies,
+  onResetSpotAdmissionVacancies,
   onOpenSpotAdmission,
 }) => {
   const [activeTab, setActiveTab] = useState<ActiveViewTab>('list');
@@ -74,7 +76,8 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedBarcode, setCopiedBarcode] = useState<string | null>(null);
   const [editingCandidate, setEditingCandidate] = useState<MeritRecord | null>(null);
-  const [editPercentage, setEditPercentage] = useState<string>('');
+  const [editMaxMarks, setEditMaxMarks] = useState<string>('');
+  const [editMarksSecured, setEditMarksSecured] = useState<string>('');
   const [editError, setEditError] = useState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
@@ -416,6 +419,9 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
               spotListCategory: 'waiting_list',
               spotMeritRank: meritRank,
               spotPromotedFromWaitlist: false,
+              spotSeatTransferredFrom: '',
+              spotSeatTransferredTo: '',
+              spotSeatTransferredToId: '',
               status: 'Waiting',
               updatedAt: nowIso,
             });
@@ -423,9 +429,13 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
         });
       });
 
+      // Sync Spot Admission vacancies to match Spot Reporting & Waiting Lists (clears prior Spot Admission overrides)
+      if (onResetSpotAdmissionVacancies) {
+        await onResetSpotAdmissionVacancies();
+      }
       await onBatchUpdateRecords(updatedRecords);
       setPublishBannerMessage(
-        `Published ${updatedRecords.length} students across ${deptGroups.size} Honours to Spot Admission (${totalSelected} Provisionally Selected, ${totalWaiting} Waiting List).`
+        `Published ${updatedRecords.length} students and updated vacancies across ${deptGroups.size} Honours in Spot Admission (${totalSelected} Provisionally Selected, ${totalWaiting} Waiting List).`
       );
     } catch (err) {
       console.error('Failed to publish Spot Admission list:', err);
@@ -522,6 +532,60 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
     searchQuery,
   ]);
 
+  // Group filtered candidates department-wise (Honours-wise), preserving official catalog order
+  const departmentGroups = useMemo(() => {
+    const vacancyByDept = new Map<string, VacancySeat>();
+    const catalogOrder = new Map<string, number>();
+
+    allVacancyRows.forEach((v, idx) => {
+      if (!v.subject) return;
+      const deptKey = getOfficialDepartmentTitle(v.subject);
+      if (!vacancyByDept.has(deptKey)) {
+        vacancyByDept.set(deptKey, v);
+        catalogOrder.set(deptKey, idx);
+      }
+    });
+
+    const groupsMap = new Map<
+      string,
+      {
+        deptKey: string;
+        displaySubject: string;
+        stream: string;
+        vacantSeats: number;
+        candidates: MeritRecord[];
+      }
+    >();
+
+    filteredRecords.forEach((rec) => {
+      const rawSubject = (rec.majorSubject || rec.subject || 'General').trim();
+      const deptKey = getOfficialDepartmentTitle(rawSubject);
+      const vacancyInfo = vacancyByDept.get(deptKey);
+
+      if (!groupsMap.has(deptKey)) {
+        groupsMap.set(deptKey, {
+          deptKey,
+          displaySubject: vacancyInfo?.subject || rawSubject,
+          stream: vacancyInfo?.stream || rec.stream || 'Arts',
+          vacantSeats: Number(vacancyInfo?.vacantSeats) || 0,
+          candidates: [],
+        });
+      }
+
+      groupsMap.get(deptKey)!.candidates.push(rec);
+    });
+
+    const groups = Array.from(groupsMap.values());
+    groups.sort((a, b) => {
+      const orderA = catalogOrder.has(a.deptKey) ? catalogOrder.get(a.deptKey)! : 99999;
+      const orderB = catalogOrder.has(b.deptKey) ? catalogOrder.get(b.deptKey)! : 99999;
+      if (orderA !== orderB) return orderA - orderB;
+      return a.displaySubject.localeCompare(b.displaySubject);
+    });
+
+    return groups;
+  }, [filteredRecords, allVacancyRows]);
+
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
     setCopiedBarcode(text);
@@ -529,55 +593,185 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
   };
 
   const openEditModal = (candidate: MeritRecord) => {
-    if (!canEdit) return;
+    if (!canEdit && !isAdmin) return;
     setEditingCandidate(candidate);
     setEditError(null);
-    setEditPercentage(
-      typeof candidate.percentage === 'number' && !Number.isNaN(candidate.percentage)
-        ? String(candidate.percentage)
-        : '0'
+    setEditMaxMarks(
+      typeof candidate.maxMarks === 'number' && !Number.isNaN(candidate.maxMarks) && candidate.maxMarks > 0
+        ? String(candidate.maxMarks)
+        : ''
+    );
+    setEditMarksSecured(
+      typeof candidate.marksSecured === 'number' && !Number.isNaN(candidate.marksSecured) && candidate.marksSecured >= 0
+        ? String(candidate.marksSecured)
+        : ''
     );
   };
 
   const closeEditModal = () => {
     if (isSavingEdit) return;
     setEditingCandidate(null);
-    setEditPercentage('');
+    setEditMaxMarks('');
+    setEditMarksSecured('');
     setEditError(null);
   };
 
+  // Live auto-calculated percentage preview from Maximum Mark & Secure Mark
+  const computedEditPercentage = useMemo(() => {
+    const parsedMax = parseFloat(editMaxMarks);
+    const parsedSecured = parseFloat(editMarksSecured);
+    if (
+      Number.isNaN(parsedMax) ||
+      Number.isNaN(parsedSecured) ||
+      parsedMax <= 0 ||
+      parsedSecured < 0 ||
+      parsedSecured > parsedMax
+    ) {
+      return null;
+    }
+    return Math.round((parsedSecured / parsedMax) * 10000) / 100;
+  }, [editMaxMarks, editMarksSecured]);
+
+  // All Honours subjects in Spot Reporting & Waiting Lists where the currently edited student appears
+  const editingCandidateSubjects = useMemo(() => {
+    if (!editingCandidate) return [];
+    const targetBarcode = (editingCandidate.barcodeNumber || '').trim().toUpperCase();
+    const seen = new Set<string>();
+    const subjects: string[] = [];
+
+    spotBaseRecords.forEach((r) => {
+      const sameStudent =
+        r.id === editingCandidate.id ||
+        (targetBarcode !== '' && (r.barcodeNumber || '').trim().toUpperCase() === targetBarcode);
+      if (!sameStudent) return;
+      const subj = (r.majorSubject || r.subject || '').trim();
+      const key = getOfficialDepartmentTitle(subj);
+      if (subj && !seen.has(key)) {
+        seen.add(key);
+        subjects.push(subj);
+      }
+    });
+
+    return subjects;
+  }, [editingCandidate, spotBaseRecords]);
+
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit || !editingCandidate || !onUpdateRecord) return;
+    if ((!canEdit && !isAdmin) || !editingCandidate || (!onBatchUpdateRecords && !onUpdateRecord)) return;
 
-    const parsedPct = parseFloat(editPercentage);
-    if (Number.isNaN(parsedPct) || parsedPct < 0 || parsedPct > 100) {
-      setEditError('Mark (%) must be a valid number between 0 and 100.');
+    const parsedMax = parseFloat(editMaxMarks);
+    const parsedSecured = parseFloat(editMarksSecured);
+
+    if (Number.isNaN(parsedMax) || parsedMax <= 0) {
+      setEditError('Maximum Mark must be a valid number greater than 0.');
+      return;
+    }
+    if (Number.isNaN(parsedSecured) || parsedSecured < 0) {
+      setEditError('Secure Mark must be a valid number of 0 or greater.');
+      return;
+    }
+    if (parsedSecured > parsedMax) {
+      setEditError('Secure Mark cannot be greater than Maximum Mark.');
       return;
     }
 
-    const roundedPct = Math.round(parsedPct * 100) / 100;
-    const updatedRecord: MeritRecord = {
-      ...editingCandidate,
-      percentage: roundedPct,
-      tokenNumber: 0,
-      tokenDate: '',
-      spotDestination: 'spot_waiting_list',
-    };
+    const roundedMax = Math.round(parsedMax * 100) / 100;
+    const roundedSecured = Math.round(parsedSecured * 100) / 100;
+    const adjustedPct = Math.round((roundedSecured / roundedMax) * 10000) / 100;
+    const nowIso = new Date().toISOString();
+    const targetBarcode = (editingCandidate.barcodeNumber || '').trim().toUpperCase();
+
+    const isSameStudent = (r: MeritRecord) =>
+      r.id === editingCandidate.id ||
+      (targetBarcode !== '' && (r.barcodeNumber || '').trim().toUpperCase() === targetBarcode);
+
+    // 1. Update Maximum Mark, Secure Mark, and adjusted Mark (%) across EVERY subject for this student
+    const updatedById = new Map<string, MeritRecord>();
+    const affectedDeptKeys = new Set<string>();
+
+    records.forEach((rec) => {
+      if (!isSpotRoundType(rec.roundType)) return;
+      if (!isSameStudent(rec)) return;
+
+      const updatedStudentRec: MeritRecord = {
+        ...rec,
+        maxMarks: roundedMax,
+        marksSecured: roundedSecured,
+        percentage: adjustedPct,
+        updatedAt: nowIso,
+      };
+      if (rec.spotDestination !== 'oic_spot_console') {
+        updatedStudentRec.tokenNumber = 0;
+        updatedStudentRec.tokenDate = '';
+        updatedStudentRec.spotDestination = 'spot_waiting_list';
+        affectedDeptKeys.add(getOfficialDepartmentTitle(rec.majorSubject || rec.subject || ''));
+      }
+      updatedById.set(rec.id, updatedStudentRec);
+    });
+
+    // 2. For every affected Honours subject, re-sort all students by Mark (%) descending and assign fresh ranks
+    affectedDeptKeys.forEach((deptKey) => {
+      const deptCandidates = spotBaseRecords
+        .filter(
+          (r) => getOfficialDepartmentTitle(r.majorSubject || r.subject || '') === deptKey
+        )
+        .map((r) => updatedById.get(r.id) || r);
+
+      deptCandidates.sort((a, b) => {
+        const pctA = typeof a.percentage === 'number' ? a.percentage : 0;
+        const pctB = typeof b.percentage === 'number' ? b.percentage : 0;
+        if (pctB !== pctA) return pctB - pctA;
+        const rankA = a.rank || 999999;
+        const rankB = b.rank || 999999;
+        if (rankA !== rankB) return rankA - rankB;
+        return (a.applicantName || a.name || '').localeCompare(b.applicantName || b.name || '');
+      });
+
+      deptCandidates.forEach((cand, idx) => {
+        const newRank = idx + 1;
+        const hadWaitingRank =
+          cand.waitingRank !== undefined &&
+          cand.waitingRank !== null &&
+          String(cand.waitingRank).trim() !== '';
+        const newWaitingRank = hadWaitingRank ? String(newRank) : cand.waitingRank;
+
+        const rankChanged =
+          cand.rank !== newRank || (hadWaitingRank && String(cand.waitingRank).trim() !== String(newRank));
+
+        if (rankChanged || updatedById.has(cand.id)) {
+          updatedById.set(cand.id, {
+            ...cand,
+            rank: newRank,
+            ...(hadWaitingRank ? { waitingRank: newWaitingRank } : {}),
+            updatedAt: nowIso,
+          });
+        }
+      });
+    });
+
+    const batchToSave = Array.from(updatedById.values());
 
     setIsSavingEdit(true);
     setEditError(null);
     try {
-      await onUpdateRecord(updatedRecord);
+      if (onBatchUpdateRecords) {
+        await onBatchUpdateRecords(batchToSave);
+      } else if (onUpdateRecord) {
+        for (const item of batchToSave) {
+          await onUpdateRecord(item);
+        }
+      }
       const displayName = editingCandidate.applicantName || editingCandidate.name;
+      const subjectCount = Math.max(1, affectedDeptKeys.size);
       setEditingCandidate(null);
-      setEditPercentage('');
+      setEditMaxMarks('');
+      setEditMarksSecured('');
       setSaveSuccessMessage(
-        `Updated Mark (%) to ${roundedPct.toFixed(2)}% for ${displayName} (${editingCandidate.barcodeNumber}).`
+        `Updated Maximum Mark (${roundedMax}), Secure Mark (${roundedSecured}), and Mark (%) to ${adjustedPct.toFixed(2)}% for ${displayName} (${editingCandidate.barcodeNumber}) across ${subjectCount} subject${subjectCount === 1 ? '' : 's'} and re-sorted ranks by Mark (%).`
       );
-      setTimeout(() => setSaveSuccessMessage(null), 3500);
+      setTimeout(() => setSaveSuccessMessage(null), 5000);
     } catch (err) {
-      console.error('Failed to update spot record mark:', err);
+      console.error('Failed to update spot record marks:', err);
       setEditError('Unable to save changes right now. Please try again.');
     } finally {
       setIsSavingEdit(false);
@@ -926,7 +1120,7 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
           {/* Count & Reset */}
           <div className="ml-auto flex items-center gap-2">
             <span className="text-[11px] font-mono font-bold text-cobalt-800 bg-snow-200 border border-cobalt-200 px-2.5 py-1.5 rounded-lg tabular-nums">
-              {filteredRecords.length} of {spotBaseRecords.length} Candidates
+              {filteredRecords.length} of {spotBaseRecords.length} Candidates · {departmentGroups.length} Dept{departmentGroups.length === 1 ? '' : 's'}
             </span>
             {hasActiveFilters && (
               <button
@@ -963,178 +1157,208 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
         </div>
       </div>
 
-      {/* Spot Candidate Table */}
-      <div className="bg-snow-50 border border-cobalt-200 rounded-xl overflow-hidden shadow-lg">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 text-snow-50 font-bold">
-              <tr>
-                <th className="py-3 px-4 font-mono">
-                  Waiting / Spot Rank
-                </th>
-                <th className="py-3 px-4 font-mono">Barcode Number</th>
-                <th className="py-3 px-4">Candidate Details</th>
-                <th className="py-3 px-4">Contact (Mobile & Email)</th>
-                <th className="py-3 px-4">Stream & Honours</th>
-                <th className="py-3 px-4 font-mono">Maximum Mark</th>
-                <th className="py-3 px-4 font-mono">Secure Mark</th>
-                <th className="py-3 px-4 font-mono">Quota & %</th>
-                <th className="py-3 px-4">Status & Reporting</th>
-                {canEdit && <th className="py-3 px-4 text-right">Edit</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-cobalt-100 text-cobalt-900">
-              {filteredRecords.length === 0 ? (
-                <tr>
-                  <td colSpan={canEdit ? 10 : 9} className="py-12 text-center text-cobalt-700">
-                    <div className="flex flex-col items-center gap-2">
-                      <AlertCircle className="w-8 h-8 text-cobalt-500" />
-                      <span>
-                        {hasActiveFilters
-                          ? 'No Spot Reporting or Waiting List candidates match the selected Stream, Honours, or filters.'
-                          : 'No candidates found in Spot Admission.'}
-                      </span>
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                filteredRecords.map((c) => {
-                  const rawWaiting =
-                    c.waitingRank !== undefined &&
-                    c.waitingRank !== null &&
-                    String(c.waitingRank).trim() !== ''
-                      ? String(c.waitingRank).trim()
-                      : '';
-                  const rankDisplay = rawWaiting
-                    ? /^\d+$/.test(rawWaiting)
-                      ? `WL-#${rawWaiting}`
-                      : rawWaiting
-                    : c.roundType === 'waiting_list'
-                    ? `WL-#${c.rank}`
-                    : `Spot-#${c.rank}`;
-
-                  return (
-                  <tr key={c.id} className="hover:bg-cobalt-50/70 transition-colors group">
-                    <td className="py-3.5 px-4 font-mono font-bold text-cobalt-950 tabular-nums">
-                      {rankDisplay}
-                    </td>
-
-                    <td className="py-3.5 px-4 font-mono whitespace-nowrap">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-semibold text-cobalt-950 bg-snow-200 px-2 py-0.5 rounded border border-cobalt-200">
-                          {c.barcodeNumber}
-                        </span>
-                        <button
-                          onClick={() => copyToClipboard(c.barcodeNumber)}
-                          title="Copy Barcode"
-                          className="text-cobalt-500 hover:text-cobalt-900 p-1 rounded cursor-pointer"
-                        >
-                          {copiedBarcode === c.barcodeNumber ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-700" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    </td>
-
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-semibold text-cobalt-950">
-                          {c.applicantName || c.name}
-                        </span>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-900 font-mono font-bold">
-                          {formatPhaseLabel(getRecordPhase(c))}
-                        </span>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-snow-200 border border-cobalt-200 text-cobalt-800 font-mono">
-                          {formatRoundLabel(c.roundType)}
-                        </span>
-                      </div>
-                    </td>
-
-                    <td className="py-3.5 px-4">
-                      <div className="flex flex-col gap-0.5 text-[11px]">
-                        <span className="flex items-center gap-1 text-cobalt-900 font-mono">
-                          <Phone className="w-3 h-3 text-cobalt-600" />
-                          {c.mobileNumber || c.mobile}
-                        </span>
-                        <span className="flex items-center gap-1 text-cobalt-700 truncate max-w-[180px]">
-                          <Mail className="w-3 h-3 text-cobalt-600" />
-                          {c.email}
-                        </span>
-                      </div>
-                    </td>
-
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <div className="font-semibold text-cobalt-950">{c.majorSubject || c.subject}</div>
-                      <div className="text-[11px] text-cobalt-700">{c.stream}</div>
-                    </td>
-
-                    <td className="py-3.5 px-4 whitespace-nowrap font-mono font-bold text-cobalt-950 tabular-nums">
-                      {typeof c.maxMarks === 'number' && c.maxMarks > 0 ? c.maxMarks : '-'}
-                    </td>
-
-                    <td className="py-3.5 px-4 whitespace-nowrap font-mono font-bold text-cobalt-950 tabular-nums">
-                      {typeof c.marksSecured === 'number' && c.marksSecured >= 0 ? c.marksSecured : '-'}
-                    </td>
-
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <div className="font-bold font-mono text-cobalt-950 tabular-nums">
-                        {c.percentage.toFixed(2)}%
-                      </div>
-                      <div className="text-[11px] text-cobalt-700 font-mono">
-                        Quota: {c.socialCategory || c.category}
-                      </div>
-                    </td>
-
-                    <td className="py-3.5 px-4">
-                      <div className="flex flex-col gap-1">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold w-fit ${
-                            c.status === 'Spot Eligible'
-                              ? 'bg-acid-300 text-cobalt-950 border border-acid-500 font-bold'
-                              : c.status === 'Waiting'
-                              ? 'bg-amber-50 text-amber-800 border border-amber-300'
-                              : 'bg-emerald-50 text-emerald-800 border border-emerald-300'
-                          }`}
-                        >
-                          {c.status}
-                        </span>
-                        {c.reportingDate && (
-                          <div className="flex items-center gap-1 text-[10px] text-cobalt-700">
-                            <Calendar className="w-3 h-3 text-cobalt-600" />
-                            <span>{c.reportingDate}</span>
-                            {c.reportingTime && (
-                              <>
-                                <Clock className="w-3 h-3 text-cobalt-600 ml-1" />
-                                <span>{c.reportingTime}</span>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </td>
-
-                    {canEdit && (
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(c)}
-                          className="px-3 py-1.5 text-xs font-bold rounded-lg bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-acid-400 hover:to-acid-500 hover:text-cobalt-950 text-snow-50 transition-all inline-flex items-center gap-1.5 ml-auto whitespace-nowrap cursor-pointer shadow-sm"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          <span>Edit</span>
-                        </button>
-                      </td>
-                    )}
-                  </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+      {/* Department-Wise Spot Candidate Tables */}
+      {departmentGroups.length === 0 ? (
+        <div className="bg-snow-50 border border-cobalt-200 rounded-xl py-12 px-4 text-center text-xs text-cobalt-700 shadow-lg">
+          <div className="flex flex-col items-center gap-2">
+            <AlertCircle className="w-8 h-8 text-cobalt-500" />
+            <span>
+              {hasActiveFilters
+                ? 'No Spot Reporting or Waiting List candidates match the selected Stream, Honours, or filters.'
+                : 'No candidates found in Spot Admission.'}
+            </span>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="space-y-5">
+          {departmentGroups.map((group) => (
+            <div
+              key={group.deptKey}
+              className="bg-snow-50 border border-cobalt-200 rounded-2xl overflow-hidden shadow-lg"
+            >
+              {/* Department Header Banner */}
+              <div className="bg-gradient-to-r from-cobalt-900 via-cobalt-800 to-cobalt-700 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="px-2 py-0.5 rounded bg-acid-400 text-cobalt-950 text-[10px] font-extrabold uppercase tracking-wider">
+                    {group.stream}
+                  </span>
+                  <h3 className="text-sm sm:text-base font-bold text-snow-50 font-outfit">
+                    {group.displaySubject}
+                  </h3>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap text-[11px] font-mono font-bold">
+                  <span className="px-2.5 py-1 rounded-md bg-cobalt-950/60 border border-cobalt-400/40 text-snow-50 tabular-nums inline-flex items-center gap-1.5">
+                    <span>Vacancy: {group.vacantSeats}</span>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => openVacancyModal(group.displaySubject)}
+                        className="ml-0.5 px-1.5 py-0.5 rounded bg-acid-400 hover:bg-acid-300 text-cobalt-950 text-[10px] font-sans font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                        title={`Edit vacancy for ${group.displaySubject}`}
+                      >
+                        <Pencil className="w-2.5 h-2.5" />
+                        <span>Edit</span>
+                      </button>
+                    )}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-md bg-snow-50/15 border border-snow-50/30 text-snow-50 tabular-nums">
+                    {group.candidates.length} Candidate{group.candidates.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Department Candidates Table */}
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-cobalt-100/90 text-cobalt-950 font-bold border-b border-cobalt-200">
+                    <tr>
+                      <th className="py-2.5 px-4 font-mono">Waiting / Spot Rank</th>
+                      <th className="py-2.5 px-4 font-mono">Barcode Number</th>
+                      <th className="py-2.5 px-4">Candidate Details</th>
+                      <th className="py-2.5 px-4">Contact (Mobile &amp; Email)</th>
+                      <th className="py-2.5 px-4 font-mono">Maximum Mark</th>
+                      <th className="py-2.5 px-4 font-mono">Secure Mark</th>
+                      <th className="py-2.5 px-4 font-mono">Quota &amp; %</th>
+                      <th className="py-2.5 px-4">Status &amp; Reporting</th>
+                      {canEdit && <th className="py-2.5 px-4 text-right">Edit</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-cobalt-100 text-cobalt-900">
+                    {group.candidates.map((c) => {
+                      const rawWaiting =
+                        c.waitingRank !== undefined &&
+                        c.waitingRank !== null &&
+                        String(c.waitingRank).trim() !== ''
+                          ? String(c.waitingRank).trim()
+                          : '';
+                      const rankDisplay = rawWaiting
+                        ? /^\d+$/.test(rawWaiting)
+                          ? `WL-#${rawWaiting}`
+                          : rawWaiting
+                        : c.roundType === 'waiting_list'
+                        ? `WL-#${c.rank}`
+                        : `Spot-#${c.rank}`;
+
+                      return (
+                        <tr key={c.id} className="hover:bg-cobalt-50/70 transition-colors group">
+                          <td className="py-3 px-4 font-mono font-bold text-cobalt-950 tabular-nums whitespace-nowrap">
+                            {rankDisplay}
+                          </td>
+
+                          <td className="py-3 px-4 font-mono whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-semibold text-cobalt-950 bg-snow-200 px-2 py-0.5 rounded border border-cobalt-200">
+                                {c.barcodeNumber}
+                              </span>
+                              <button
+                                onClick={() => copyToClipboard(c.barcodeNumber)}
+                                title="Copy Barcode"
+                                className="text-cobalt-500 hover:text-cobalt-900 p-1 rounded cursor-pointer"
+                              >
+                                {copiedBarcode === c.barcodeNumber ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold text-cobalt-950">
+                                {c.applicantName || c.name}
+                              </span>
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-cobalt-50 border border-cobalt-200 text-cobalt-900 font-mono font-bold">
+                                {formatPhaseLabel(getRecordPhase(c))}
+                              </span>
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-snow-200 border border-cobalt-200 text-cobalt-800 font-mono">
+                                {formatRoundLabel(c.roundType)}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-4">
+                            <div className="flex flex-col gap-0.5 text-[11px]">
+                              <span className="flex items-center gap-1 text-cobalt-900 font-mono">
+                                <Phone className="w-3 h-3 text-cobalt-600" />
+                                {c.mobileNumber || c.mobile}
+                              </span>
+                              <span className="flex items-center gap-1 text-cobalt-700 truncate max-w-[180px]">
+                                <Mail className="w-3 h-3 text-cobalt-600" />
+                                {c.email}
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-4 whitespace-nowrap font-mono font-bold text-cobalt-950 tabular-nums">
+                            {typeof c.maxMarks === 'number' && c.maxMarks > 0 ? c.maxMarks : '-'}
+                          </td>
+
+                          <td className="py-3 px-4 whitespace-nowrap font-mono font-bold text-cobalt-950 tabular-nums">
+                            {typeof c.marksSecured === 'number' && c.marksSecured >= 0 ? c.marksSecured : '-'}
+                          </td>
+
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <div className="font-bold font-mono text-cobalt-950 tabular-nums">
+                              {c.percentage.toFixed(2)}%
+                            </div>
+                            <div className="text-[11px] text-cobalt-700 font-mono">
+                              Quota: {c.socialCategory || c.category}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-4">
+                            <div className="flex flex-col gap-1">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold w-fit ${
+                                  c.status === 'Spot Eligible'
+                                    ? 'bg-acid-300 text-cobalt-950 border border-acid-500 font-bold'
+                                    : c.status === 'Waiting'
+                                    ? 'bg-amber-50 text-amber-800 border border-amber-300'
+                                    : 'bg-emerald-50 text-emerald-800 border border-emerald-300'
+                                }`}
+                              >
+                                {c.status}
+                              </span>
+                              {c.reportingDate && (
+                                <div className="flex items-center gap-1 text-[10px] text-cobalt-700">
+                                  <Calendar className="w-3 h-3 text-cobalt-600" />
+                                  <span>{c.reportingDate}</span>
+                                  {c.reportingTime && (
+                                    <>
+                                      <Clock className="w-3 h-3 text-cobalt-600 ml-1" />
+                                      <span>{c.reportingTime}</span>
+                                    </>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </td>
+
+                          {canEdit && (
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(c)}
+                                className="px-3 py-1.5 text-xs font-bold rounded-lg bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-acid-400 hover:to-acid-500 hover:text-cobalt-950 text-snow-50 transition-all inline-flex items-center gap-1.5 ml-auto whitespace-nowrap cursor-pointer shadow-sm"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
         </>
       ) : (
         /* Official Notice Export Docs (.docx) & Export PDF (.pdf) Tab Panel */
@@ -1499,7 +1723,7 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
       )}
 
       {/* Edit Mark (%) Modal (Admin & OIC Spot Reporting Only) */}
-      {canEdit && editingCandidate && (
+      {(canEdit || isAdmin) && editingCandidate && (
         <div
           className="fixed inset-0 z-50 bg-cobalt-950/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
           role="dialog"
@@ -1516,7 +1740,7 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                   id="edit-spot-candidate-title"
                   className="text-lg font-bold text-snow-50 font-outfit"
                 >
-                  Edit Candidate Mark (%)
+                  Edit Maximum Mark &amp; Secure Mark
                 </h3>
               </div>
               <button
@@ -1565,43 +1789,78 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-cobalt-700 font-semibold">Maximum Mark / Secure Mark</span>
+                  <span className="text-cobalt-700 font-semibold">Current Mark (%)</span>
                   <span className="font-mono font-semibold text-cobalt-950 tabular-nums">
-                    {typeof editingCandidate.maxMarks === 'number' && editingCandidate.maxMarks > 0
-                      ? editingCandidate.maxMarks
-                      : '-'}{' '}
-                    /{' '}
-                    {typeof editingCandidate.marksSecured === 'number' && editingCandidate.marksSecured >= 0
-                      ? editingCandidate.marksSecured
-                      : '-'}
+                    {editingCandidate.percentage.toFixed(2)}%
                   </span>
                 </div>
               </div>
 
-              {/* Editable Mark (%) Input Only */}
-              <div className="text-xs">
-                <label
-                  htmlFor="spot-edit-mark-input"
-                  className="block font-bold text-cobalt-900 mb-1.5"
-                >
-                  Mark (%) <span className="text-rose-600">*</span>
-                </label>
-                <input
-                  id="spot-edit-mark-input"
-                  type="number"
-                  required
-                  autoFocus
-                  min={0}
-                  max={100}
-                  step="0.01"
-                  value={editPercentage}
-                  onChange={(e) => setEditPercentage(e.target.value)}
-                  className="w-full bg-snow-200 border-2 border-cobalt-400 focus:border-cobalt-700 rounded-lg px-3.5 py-2.5 text-sm text-cobalt-950 font-mono font-bold focus:outline-none"
-                />
-                <p className="text-[11px] text-cobalt-700 mt-1.5">
-                  Only Mark (%) can be edited. All other candidate details are locked.
-                </p>
+              {/* Editable Maximum Mark & Secure Mark Inputs Only */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label
+                    htmlFor="spot-edit-max-marks-input"
+                    className="block font-bold text-cobalt-900 mb-1.5"
+                  >
+                    Maximum Mark <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    id="spot-edit-max-marks-input"
+                    type="number"
+                    required
+                    autoFocus
+                    min={1}
+                    step="0.01"
+                    placeholder="e.g. 600"
+                    value={editMaxMarks}
+                    onChange={(e) => setEditMaxMarks(e.target.value)}
+                    className="w-full bg-snow-200 border-2 border-cobalt-400 focus:border-cobalt-700 rounded-lg px-3.5 py-2.5 text-sm text-cobalt-950 font-mono font-bold focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="spot-edit-secure-marks-input"
+                    className="block font-bold text-cobalt-900 mb-1.5"
+                  >
+                    Secure Mark <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    id="spot-edit-secure-marks-input"
+                    type="number"
+                    required
+                    min={0}
+                    step="0.01"
+                    placeholder="e.g. 480"
+                    value={editMarksSecured}
+                    onChange={(e) => setEditMarksSecured(e.target.value)}
+                    className="w-full bg-snow-200 border-2 border-cobalt-400 focus:border-cobalt-700 rounded-lg px-3.5 py-2.5 text-sm text-cobalt-950 font-mono font-bold focus:outline-none"
+                  />
+                </div>
               </div>
+
+              {/* Auto-Calculated Percentage Read-Only Preview */}
+              <div className="rounded-xl bg-emerald-50 border border-emerald-300 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-bold text-emerald-950">Adjusted Percentage (%)</div>
+                  <div className="text-[11px] text-emerald-800">
+                    Automatically calculated from Maximum Mark &amp; Secure Mark
+                  </div>
+                </div>
+                <span className="text-base font-extrabold font-mono text-emerald-900 tabular-nums">
+                  {computedEditPercentage !== null
+                    ? `${computedEditPercentage.toFixed(2)}%`
+                    : '--'}
+                </span>
+              </div>
+
+              <p className="text-[11px] text-cobalt-700 leading-relaxed">
+                Only Maximum Mark and Secure Mark can be edited. Percentage updates automatically
+                {editingCandidateSubjects.length > 1
+                  ? ` across all ${editingCandidateSubjects.length} subjects (${editingCandidateSubjects.join(', ')}) for this student, and students in each subject are re-sorted by the new Mark (%).`
+                  : ', and students in this subject are automatically re-sorted by the new Mark (%).'}
+              </p>
 
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-cobalt-200">
                 <button
@@ -1614,11 +1873,11 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingEdit}
+                  disabled={isSavingEdit || computedEditPercentage === null}
                   className="px-4 py-2 rounded-lg bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-xs font-bold text-cobalt-950 transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-60"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  <span>{isSavingEdit ? 'Saving...' : 'Save Mark (%)'}</span>
+                  <span>{isSavingEdit ? 'Saving...' : 'Save Marks'}</span>
                 </button>
               </div>
             </form>

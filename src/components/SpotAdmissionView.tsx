@@ -110,6 +110,13 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
   const [isSavingVacancies, setIsSavingVacancies] = useState(false);
   const [vacancyError, setVacancyError] = useState<string | null>(null);
 
+  // Admin-only Student Marks Editor Modal state (mirrors Spot Reporting & Waiting Lists)
+  const [editingCandidate, setEditingCandidate] = useState<MeritRecord | null>(null);
+  const [editMaxMarks, setEditMaxMarks] = useState<string>('');
+  const [editMarksSecured, setEditMarksSecured] = useState<string>('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+
   // All Spot records that have been published to Spot Admission
   const publishedRecords = useMemo(() => {
     return records.filter(
@@ -188,11 +195,37 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
     });
   }, [effectiveVacancyRows, vacancyModalStream, vacancyModalSearch]);
 
+  // Count of Admitted students per Honours subject across all published Spot Admission records
+  const admittedCountByDeptKey = useMemo(() => {
+    const map = new Map<string, number>();
+    publishedRecords.forEach((r) => {
+      if (isSeatVacatedStatus(r.spotAdmissionStatus)) return;
+      if (r.spotAdmissionStatus !== 'Admitted') return;
+      const deptKey = getOfficialDepartmentTitle(r.majorSubject || r.subject || '');
+      if (!deptKey) return;
+      map.set(deptKey, (map.get(deptKey) || 0) + 1);
+    });
+    return map;
+  }, [publishedRecords]);
+
+  // Effective remaining vacancy for a subject in Spot Admission:
+  // configured Spot Admission vacancy minus the number of students marked Admitted in that subject
+  const getRemainingVacantSeats = (deptKey: string): number => {
+    const configured = Math.max(0, Number(vacancyByDeptKey.get(deptKey)?.vacantSeats) || 0);
+    const admitted = admittedCountByDeptKey.get(deptKey) || 0;
+    return Math.max(0, configured - admitted);
+  };
+
   const totalEffectiveVacantSeats = useMemo(() => {
     return effectiveVacancyRows
       .filter((v) => selectedStream === 'All' || v.stream === selectedStream)
-      .reduce((sum, v) => sum + (Number(v.vacantSeats) || 0), 0);
-  }, [effectiveVacancyRows, selectedStream]);
+      .reduce((sum, v) => {
+        const deptKey = getOfficialDepartmentTitle(v.subject);
+        const configured = Math.max(0, Number(v.vacantSeats) || 0);
+        const admitted = admittedCountByDeptKey.get(deptKey) || 0;
+        return sum + Math.max(0, configured - admitted);
+      }, 0);
+  }, [effectiveVacancyRows, selectedStream, admittedCountByDeptKey]);
 
   // Available stream options
   const streamOptions = useMemo(() => {
@@ -259,8 +292,8 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
 
       if (categoryFilter === 'provisionally_selected') {
         if (
-          r.spotListCategory !== 'provisionally_selected' ||
-          isSeatVacatedStatus(r.spotAdmissionStatus)
+          r.spotListCategory !== 'provisionally_selected' &&
+          !isSeatVacatedStatus(r.spotAdmissionStatus)
         ) {
           return false;
         }
@@ -301,7 +334,7 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
           deptKey,
           displaySubject: vacancyInfo?.subject || rawSubject,
           stream: vacancyInfo?.stream || r.stream || 'Arts',
-          vacantSeats: Number(vacancyInfo?.vacantSeats) || 0,
+          vacantSeats: getRemainingVacantSeats(deptKey),
           isCustomVacancy: spotAdmissionOverrideByDeptKey.has(deptKey),
           provisionallySelected: [],
           waitingList: [],
@@ -311,6 +344,8 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
 
       const group = groupsMap.get(deptKey)!;
       if (isSeatVacatedStatus(r.spotAdmissionStatus)) {
+        // Keep Denied to Take Admission / Unreachable students right inside Provisionally Selected List
+        group.provisionallySelected.push(r);
         group.deniedList.push(r);
       } else if (r.spotListCategory === 'provisionally_selected') {
         group.provisionallySelected.push(r);
@@ -347,6 +382,7 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
     categoryFilter,
     searchQuery,
     vacancyByDeptKey,
+    admittedCountByDeptKey,
     spotAdmissionOverrideByDeptKey,
     vacancies,
   ]);
@@ -394,6 +430,9 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
     const studentName = student.applicantName || student.name;
     const deptKey = getOfficialDepartmentTitle(student.majorSubject || student.subject || '');
     const deptDisplay = student.majorSubject || student.subject || deptKey;
+    const configuredSeats = Math.max(0, Number(vacancyByDeptKey.get(deptKey)?.vacantSeats) || 0);
+    const currentAdmittedCount = admittedCountByDeptKey.get(deptKey) || 0;
+    const prevRemainingVacancy = Math.max(0, configuredSeats - currentAdmittedCount);
 
     setBusyStudentId(student.id);
     try {
@@ -412,9 +451,17 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
           .sort(sortBySpotMerit);
 
         const nextEligible = eligibleWaitlist[0] || null;
+        const wasAdmitted = currentStatus === 'Admitted';
+        const nextRemainingVacancy = wasAdmitted
+          ? Math.max(0, configuredSeats - Math.max(0, currentAdmittedCount - 1))
+          : prevRemainingVacancy;
+        const vacancyRestoreNote = wasAdmitted
+          ? ` Admission undone (vacancy restored from ${prevRemainingVacancy} to ${nextRemainingVacancy}).`
+          : '';
 
         const updatedVacated: MeritRecord = {
           ...student,
+          spotListCategory: 'provisionally_selected',
           spotAdmissionStatus: nextStatus,
           spotSeatTransferredTo: nextEligible
             ? `${nextEligible.applicantName || nextEligible.name} (${nextEligible.barcodeNumber})`
@@ -442,13 +489,13 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
           await onBatchUpdateRecords(batchUpdates);
           setStatusFeedback({
             type: 'transfer',
-            message: `Seat transferred in ${deptDisplay}: ${studentName} (${student.barcodeNumber}) marked "${nextStatus}" → ${promotedName} (${nextEligible.barcodeNumber}, ${nextEligible.percentage.toFixed(2)}%) automatically promoted from Waiting List to Provisionally Selected.`,
+            message: `Seat transferred in ${deptDisplay}: ${studentName} (${student.barcodeNumber}) marked "${nextStatus}" → ${promotedName} (${nextEligible.barcodeNumber}, ${nextEligible.percentage.toFixed(2)}%) automatically promoted from Waiting List to Provisionally Selected.${vacancyRestoreNote}`,
           });
         } else {
           await onBatchUpdateRecords(batchUpdates);
           setStatusFeedback({
             type: 'info',
-            message: `${studentName} (${student.barcodeNumber}) marked "${nextStatus}" in ${deptDisplay}. No remaining eligible candidates in the Waiting List for this Honours.`,
+            message: `${studentName} (${student.barcodeNumber}) marked "${nextStatus}" in ${deptDisplay}.${vacancyRestoreNote} No remaining eligible candidates in the Waiting List for this Honours.`,
           });
         }
       } else {
@@ -460,13 +507,28 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
           updatedAt: nowIso,
         };
         await onBatchUpdateRecords([updatedRecord]);
-        setStatusFeedback({
-          type: 'success',
-          message:
-            nextStatus === 'Admitted'
-              ? `Confirmed admission for ${studentName} (${student.barcodeNumber}) in ${deptDisplay}.`
-              : `Updated status to "Selected" for ${studentName} (${student.barcodeNumber}) in ${deptDisplay}.`,
-        });
+
+        if (nextStatus === 'Admitted') {
+          const nextRemainingVacancy = Math.max(0, configuredSeats - (currentAdmittedCount + 1));
+          setStatusFeedback({
+            type: 'success',
+            message: `Confirmed admission for ${studentName} (${student.barcodeNumber}) in ${deptDisplay}. Vacancy decreased from ${prevRemainingVacancy} to ${nextRemainingVacancy}.`,
+          });
+        } else if (currentStatus === 'Admitted') {
+          const nextRemainingVacancy = Math.max(
+            0,
+            configuredSeats - Math.max(0, currentAdmittedCount - 1)
+          );
+          setStatusFeedback({
+            type: 'info',
+            message: `Undid admission for ${studentName} (${student.barcodeNumber}) in ${deptDisplay}. Status restored to "Selected" and vacancy restored from ${prevRemainingVacancy} to ${nextRemainingVacancy}.`,
+          });
+        } else {
+          setStatusFeedback({
+            type: 'success',
+            message: `Updated status to "Selected" for ${studentName} (${student.barcodeNumber}) in ${deptDisplay}.`,
+          });
+        }
       }
     } catch (err) {
       console.error('Failed to update Spot Admission status:', err);
@@ -588,7 +650,8 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
     const drafts: Record<string, string> = {};
     effectiveVacancyRows.forEach((v) => {
       const key = v.id || getVacancyDocId(v.subject);
-      drafts[key] = String(Number(v.vacantSeats) || 0);
+      const deptKey = getOfficialDepartmentTitle(v.subject);
+      drafts[key] = String(getRemainingVacantSeats(deptKey));
     });
     setVacancyDrafts(drafts);
     setVacancyError(null);
@@ -624,12 +687,17 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
         setVacancyError(`Vacancy for "${row.subject}" must be a whole number between 0 and 9999.`);
         return;
       }
-      if (parsed !== (Number(row.vacantSeats) || 0)) {
+      const deptKey = getOfficialDepartmentTitle(row.subject);
+      const admittedInDept = admittedCountByDeptKey.get(deptKey) || 0;
+      const currentRemaining = Math.max(0, (Number(row.vacantSeats) || 0) - admittedInDept);
+      if (parsed !== currentRemaining) {
+        const newConfiguredSeats = Math.min(9999, parsed + admittedInDept);
         changed.push({
           ...row,
           id: key,
-          vacantSeats: parsed,
-          totalSeats: Math.max(parsed, Number(row.totalSeats) || 0),
+          vacantSeats: newConfiguredSeats,
+          admittedSeats: admittedInDept,
+          totalSeats: Math.max(newConfiguredSeats, Number(row.totalSeats) || 0),
         });
       }
     }
@@ -735,6 +803,289 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
       setVacancyError('Could not save Spot Admission vacancies right now. Please try again.');
     } finally {
       setIsSavingVacancies(false);
+    }
+  };
+
+  // Admin-only: Open Maximum Mark & Secure Mark Editor for any student in Spot Admission
+  const openEditModal = (candidate: MeritRecord) => {
+    if (!isAdmin) return;
+    setEditingCandidate(candidate);
+    setEditError(null);
+    setEditMaxMarks(
+      typeof candidate.maxMarks === 'number' && !Number.isNaN(candidate.maxMarks) && candidate.maxMarks > 0
+        ? String(candidate.maxMarks)
+        : ''
+    );
+    setEditMarksSecured(
+      typeof candidate.marksSecured === 'number' && !Number.isNaN(candidate.marksSecured) && candidate.marksSecured >= 0
+        ? String(candidate.marksSecured)
+        : ''
+    );
+  };
+
+  const closeEditModal = () => {
+    if (isSavingEdit) return;
+    setEditingCandidate(null);
+    setEditMaxMarks('');
+    setEditMarksSecured('');
+    setEditError(null);
+  };
+
+  // Live auto-calculated percentage preview from Maximum Mark & Secure Mark
+  const computedEditPercentage = useMemo(() => {
+    const parsedMax = parseFloat(editMaxMarks);
+    const parsedSecured = parseFloat(editMarksSecured);
+    if (
+      Number.isNaN(parsedMax) ||
+      Number.isNaN(parsedSecured) ||
+      parsedMax <= 0 ||
+      parsedSecured < 0 ||
+      parsedSecured > parsedMax
+    ) {
+      return null;
+    }
+    return Math.round((parsedSecured / parsedMax) * 10000) / 100;
+  }, [editMaxMarks, editMarksSecured]);
+
+  // All Honours subjects where the currently edited student appears in Spot lists
+  const editingCandidateSubjects = useMemo(() => {
+    if (!editingCandidate) return [];
+    const targetBarcode = (editingCandidate.barcodeNumber || '').trim().toUpperCase();
+    const seen = new Set<string>();
+    const subjects: string[] = [];
+
+    records.forEach((r) => {
+      if (!isSpotRoundType(r.roundType) || r.spotDestination === 'oic_spot_console') return;
+      const sameStudent =
+        r.id === editingCandidate.id ||
+        (targetBarcode !== '' && (r.barcodeNumber || '').trim().toUpperCase() === targetBarcode);
+      if (!sameStudent) return;
+      const subj = (r.majorSubject || r.subject || '').trim();
+      const key = getOfficialDepartmentTitle(subj);
+      if (subj && !seen.has(key)) {
+        seen.add(key);
+        subjects.push(subj);
+      }
+    });
+
+    return subjects;
+  }, [editingCandidate, records]);
+
+  // Admin-only: Save edited Maximum Mark & Secure Mark across every subject for this student
+  // and re-sort/re-rank students in every affected Honours subject by the new Mark (%)
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !editingCandidate || !onBatchUpdateRecords) return;
+
+    const parsedMax = parseFloat(editMaxMarks);
+    const parsedSecured = parseFloat(editMarksSecured);
+
+    if (Number.isNaN(parsedMax) || parsedMax <= 0) {
+      setEditError('Maximum Mark must be a valid number greater than 0.');
+      return;
+    }
+    if (Number.isNaN(parsedSecured) || parsedSecured < 0) {
+      setEditError('Secure Mark must be a valid number of 0 or greater.');
+      return;
+    }
+    if (parsedSecured > parsedMax) {
+      setEditError('Secure Mark cannot be greater than Maximum Mark.');
+      return;
+    }
+
+    const roundedMax = Math.round(parsedMax * 100) / 100;
+    const roundedSecured = Math.round(parsedSecured * 100) / 100;
+    const adjustedPct = Math.round((roundedSecured / roundedMax) * 10000) / 100;
+    const nowIso = new Date().toISOString();
+    const targetBarcode = (editingCandidate.barcodeNumber || '').trim().toUpperCase();
+
+    const isSameStudent = (r: MeritRecord) =>
+      r.id === editingCandidate.id ||
+      (targetBarcode !== '' && (r.barcodeNumber || '').trim().toUpperCase() === targetBarcode);
+
+    // 1. Update Maximum Mark, Secure Mark, and adjusted Mark (%) across EVERY subject for this student
+    const updatedById = new Map<string, MeritRecord>();
+    const affectedDeptKeys = new Set<string>();
+
+    records.forEach((rec) => {
+      if (!isSpotRoundType(rec.roundType)) return;
+      if (!isSameStudent(rec)) return;
+
+      const updatedStudentRec: MeritRecord = {
+        ...rec,
+        maxMarks: roundedMax,
+        marksSecured: roundedSecured,
+        percentage: adjustedPct,
+        updatedAt: nowIso,
+      };
+      if (rec.spotDestination !== 'oic_spot_console') {
+        affectedDeptKeys.add(getOfficialDepartmentTitle(rec.majorSubject || rec.subject || ''));
+      }
+      updatedById.set(rec.id, updatedStudentRec);
+    });
+
+    // 2. For every affected Honours subject, re-sort all students by Mark (%) descending,
+    //    update ranks, and re-allocate Provisionally Selected vs Waiting List in Spot Admission
+    const spotBaseRecords = records.filter(
+      (r) => isSpotRoundType(r.roundType) && r.spotDestination !== 'oic_spot_console'
+    );
+
+    let promotedToSelectedCount = 0;
+    let movedToWaitlistCount = 0;
+
+    affectedDeptKeys.forEach((deptKey) => {
+      const deptCandidates = spotBaseRecords
+        .filter((r) => getOfficialDepartmentTitle(r.majorSubject || r.subject || '') === deptKey)
+        .map((r) => updatedById.get(r.id) || r);
+
+      deptCandidates.sort((a, b) => {
+        const pctA = typeof a.percentage === 'number' ? a.percentage : 0;
+        const pctB = typeof b.percentage === 'number' ? b.percentage : 0;
+        if (pctB !== pctA) return pctB - pctA;
+        const rankA = a.rank || 999999;
+        const rankB = b.rank || 999999;
+        if (rankA !== rankB) return rankA - rankB;
+        return (a.applicantName || a.name || '').localeCompare(b.applicantName || b.name || '');
+      });
+
+      // Determine Spot Admission Provisionally Selected vs Waiting List slots in strict new Mark (%) order
+      const publishedInDept = deptCandidates.filter((c) => c.spotPublished === true);
+      const vacatedIds = new Set(
+        publishedInDept
+          .filter((c) => isSeatVacatedStatus(c.spotAdmissionStatus))
+          .map((c) => c.id)
+      );
+      const admittedIds = new Set(
+        publishedInDept
+          .filter((c) => !vacatedIds.has(c.id) && c.spotAdmissionStatus === 'Admitted')
+          .map((c) => c.id)
+      );
+
+      const effectiveVacantSeats = Math.max(
+        0,
+        Number(vacancyByDeptKey.get(deptKey)?.vacantSeats) || 0
+      );
+      const seatLimit = Math.max(effectiveVacantSeats, admittedIds.size);
+
+      const selectedIds = new Set<string>(admittedIds);
+      for (const candidate of publishedInDept) {
+        if (selectedIds.size >= seatLimit) break;
+        if (vacatedIds.has(candidate.id) || selectedIds.has(candidate.id)) continue;
+        selectedIds.add(candidate.id);
+      }
+
+      deptCandidates.forEach((cand, idx) => {
+        const newRank = idx + 1;
+        const hadWaitingRank =
+          cand.waitingRank !== undefined &&
+          cand.waitingRank !== null &&
+          String(cand.waitingRank).trim() !== '';
+        const newWaitingRank = hadWaitingRank ? String(newRank) : cand.waitingRank;
+
+        let nextCandidate: MeritRecord = {
+          ...cand,
+          rank: newRank,
+          ...(hadWaitingRank ? { waitingRank: newWaitingRank } : {}),
+          updatedAt: nowIso,
+        };
+
+        let changed =
+          updatedById.has(cand.id) ||
+          cand.rank !== newRank ||
+          (hadWaitingRank && String(cand.waitingRank).trim() !== String(newRank));
+
+        if (cand.spotPublished) {
+          if (cand.spotMeritRank !== newRank) {
+            changed = true;
+          }
+          nextCandidate.spotMeritRank = newRank;
+
+          if (!vacatedIds.has(cand.id)) {
+            if (selectedIds.has(cand.id)) {
+              const keepAdmitted = admittedIds.has(cand.id);
+              const nextSpotStatus: SpotAdmissionStatus = keepAdmitted ? 'Admitted' : 'Selected';
+              const nextStatus: MeritRecord['status'] = keepAdmitted
+                ? 'Admission Confirmed'
+                : 'Spot Eligible';
+              const wasWaiting = cand.spotListCategory !== 'provisionally_selected';
+
+              if (
+                wasWaiting ||
+                cand.spotAdmissionStatus !== nextSpotStatus ||
+                cand.status !== nextStatus
+              ) {
+                if (wasWaiting) promotedToSelectedCount += 1;
+                changed = true;
+              }
+
+              nextCandidate = {
+                ...nextCandidate,
+                spotListCategory: 'provisionally_selected',
+                spotAdmissionStatus: nextSpotStatus,
+                status: nextStatus,
+              };
+            } else {
+              const wasSelected = cand.spotListCategory === 'provisionally_selected';
+              if (
+                wasSelected ||
+                cand.spotListCategory !== 'waiting_list' ||
+                cand.status !== 'Waiting' ||
+                cand.spotPromotedFromWaitlist
+              ) {
+                if (wasSelected) movedToWaitlistCount += 1;
+                changed = true;
+              }
+
+              nextCandidate = {
+                ...nextCandidate,
+                spotListCategory: 'waiting_list',
+                spotAdmissionStatus: 'Selected',
+                spotPromotedFromWaitlist: false,
+                spotSeatTransferredFrom: '',
+                status: 'Waiting',
+              };
+            }
+          }
+        }
+
+        if (changed) {
+          updatedById.set(cand.id, nextCandidate);
+        }
+      });
+    });
+
+    const batchToSave = Array.from(updatedById.values());
+
+    setIsSavingEdit(true);
+    setEditError(null);
+    try {
+      await onBatchUpdateRecords(batchToSave);
+      const displayName = editingCandidate.applicantName || editingCandidate.name;
+      const subjectCount = Math.max(1, affectedDeptKeys.size);
+      const listShiftNotes: string[] = [];
+      if (promotedToSelectedCount > 0) {
+        listShiftNotes.push(
+          `${promotedToSelectedCount} moved to Provisionally Selected`
+        );
+      }
+      if (movedToWaitlistCount > 0) {
+        listShiftNotes.push(`${movedToWaitlistCount} moved to Waiting List`);
+      }
+      const shiftSuffix =
+        listShiftNotes.length > 0 ? ` (${listShiftNotes.join(', ')}).` : '.';
+
+      setEditingCandidate(null);
+      setEditMaxMarks('');
+      setEditMarksSecured('');
+      setStatusFeedback({
+        type: listShiftNotes.length > 0 ? 'transfer' : 'success',
+        message: `Updated Maximum Mark (${roundedMax}), Secure Mark (${roundedSecured}), and Mark (%) to ${adjustedPct.toFixed(2)}% for ${displayName} (${editingCandidate.barcodeNumber}) across ${subjectCount} subject${subjectCount === 1 ? '' : 's'} and re-sorted students by Mark (%)${shiftSuffix}`,
+      });
+    } catch (err) {
+      console.error('Failed to update Spot Admission student marks:', err);
+      setEditError('Unable to save changes right now. Please try again.');
+    } finally {
+      setIsSavingEdit(false);
     }
   };
 
@@ -1053,6 +1404,10 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                 const admittedInGroup = group.provisionallySelected.filter(
                   (s) => s.spotAdmissionStatus === 'Admitted'
                 ).length;
+                const activeSelectedInGroup = group.provisionallySelected.filter(
+                  (s) => !isSeatVacatedStatus(s.spotAdmissionStatus)
+                ).length;
+                const deniedInGroup = group.deniedList.length;
 
                 return (
                   <div
@@ -1094,11 +1449,16 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                           )}
                         </span>
                         <span className="px-2.5 py-1 rounded-md bg-emerald-500/20 border border-emerald-400/60 text-emerald-200 tabular-nums">
-                          Selected: {group.provisionallySelected.length}
+                          Selected: {activeSelectedInGroup}
                         </span>
                         <span className="px-2.5 py-1 rounded-md bg-sky-500/20 border border-sky-400/60 text-sky-200 tabular-nums">
                           Admitted: {admittedInGroup}
                         </span>
+                        {deniedInGroup > 0 && (
+                          <span className="px-2.5 py-1 rounded-md bg-rose-500/20 border border-rose-400/60 text-rose-200 tabular-nums">
+                            Denied/Unreachable: {deniedInGroup}
+                          </span>
+                        )}
                         <span className="px-2.5 py-1 rounded-md bg-amber-500/20 border border-amber-400/60 text-amber-200 tabular-nums">
                           Waiting: {group.waitingList.length}
                         </span>
@@ -1106,15 +1466,18 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                     </div>
 
                     <div className="p-4 space-y-5">
-                      {/* 1. PROVISIONALLY SELECTED SECTION (EMERALD GREEN THEME) */}
+                      {/* 1. PROVISIONALLY SELECTED SECTION (EMERALD GREEN THEME; DENIED/UNREACHABLE STAY IN PLACE WITH DISTINCT ROSE/VIOLET ROW COLOR) */}
                       {(categoryFilter === 'all' ||
-                        categoryFilter === 'provisionally_selected') && (
+                        categoryFilter === 'provisionally_selected' ||
+                        categoryFilter === 'denied') && (
                         <div className="rounded-xl border-2 border-emerald-400 overflow-hidden bg-emerald-50/40">
                           <div className="bg-emerald-700 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
                               <CheckCircle2 className="w-4 h-4 text-emerald-200 shrink-0" />
                               <span className="text-xs font-extrabold uppercase tracking-wider">
-                                Provisionally Selected List
+                                {categoryFilter === 'denied'
+                                  ? 'Provisionally Selected List — Denied / Unreachable'
+                                  : 'Provisionally Selected List'}
                               </span>
                             </div>
                             <span className="text-[11px] font-mono font-bold bg-emerald-900/60 px-2 py-0.5 rounded tabular-nums">
@@ -1142,6 +1505,9 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                     <th className="py-2.5 px-3 min-w-[300px]">
                                       Admission Status
                                     </th>
+                                    {isAdmin && (
+                                      <th className="py-2.5 px-3 text-right">Action</th>
+                                    )}
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-emerald-200">
@@ -1149,26 +1515,53 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                     const currentStatus: SpotAdmissionStatus =
                                       student.spotAdmissionStatus || 'Selected';
                                     const isAdmitted = currentStatus === 'Admitted';
+                                    const isDenied = currentStatus === 'Denied to Take Admission';
+                                    const isUnreachable = currentStatus === 'Unreachable';
+                                    const isVacated = isDenied || isUnreachable;
                                     const isBusy = busyStudentId === student.id;
+
+                                    const rowColorClass = isDenied
+                                      ? 'bg-rose-100/90 hover:bg-rose-200/75 border-l-4 border-l-rose-600'
+                                      : isUnreachable
+                                      ? 'bg-violet-100/90 hover:bg-violet-200/75 border-l-4 border-l-violet-600'
+                                      : isAdmitted
+                                      ? 'bg-sky-50/90 hover:bg-sky-100/80'
+                                      : 'bg-emerald-50/80 hover:bg-emerald-100/70';
+
+                                    const textToneClass = isDenied
+                                      ? 'text-rose-950'
+                                      : isUnreachable
+                                      ? 'text-violet-950'
+                                      : 'text-emerald-950';
+
+                                    const slBadgeClass = isDenied
+                                      ? 'bg-rose-200 text-rose-950'
+                                      : isUnreachable
+                                      ? 'bg-violet-200 text-violet-950'
+                                      : isAdmitted
+                                      ? 'bg-sky-200/80 text-sky-950'
+                                      : 'bg-emerald-200/80 text-emerald-950';
+
+                                    const barcodeBoxClass = isDenied
+                                      ? 'text-rose-950 border-rose-300'
+                                      : isUnreachable
+                                      ? 'text-violet-950 border-violet-300'
+                                      : 'text-emerald-950 border-emerald-300';
 
                                     return (
                                       <tr
                                         key={student.id}
-                                        className={`transition-colors ${
-                                          isAdmitted
-                                            ? 'bg-sky-50/90 hover:bg-sky-100/80'
-                                            : 'bg-emerald-50/80 hover:bg-emerald-100/70'
-                                        }`}
+                                        className={`transition-colors ${rowColorClass}`}
                                       >
-                                        <td className="py-3 px-3 font-mono font-bold text-emerald-950 tabular-nums">
-                                          <span className="inline-flex items-center justify-center px-2 py-0.5 rounded bg-emerald-200/80 text-emerald-950">
+                                        <td className={`py-3 px-3 font-mono font-bold tabular-nums ${textToneClass}`}>
+                                          <span className={`inline-flex items-center justify-center px-2 py-0.5 rounded ${slBadgeClass}`}>
                                             #{idx + 1}
                                           </span>
                                         </td>
 
                                         <td className="py-3 px-3 font-mono whitespace-nowrap">
                                           <div className="flex items-center gap-1.5">
-                                            <span className="font-bold text-emerald-950 bg-white px-2 py-0.5 rounded border border-emerald-300">
+                                            <span className={`font-bold bg-white px-2 py-0.5 rounded border ${barcodeBoxClass}`}>
                                               {student.barcodeNumber}
                                             </span>
                                             <button
@@ -1188,13 +1581,21 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
 
                                         <td className="py-3 px-3">
                                           <div className="flex items-center gap-1.5 flex-wrap">
-                                            <span className="font-bold text-emerald-950">
+                                            <span className={`font-bold ${textToneClass}`}>
                                               {student.applicantName || student.name}
                                             </span>
-                                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-white border border-emerald-300 text-emerald-900 font-mono font-bold">
+                                            <span
+                                              className={`text-[10px] px-1.5 py-0.5 rounded bg-white border font-mono font-bold ${
+                                                isDenied
+                                                  ? 'border-rose-300 text-rose-900'
+                                                  : isUnreachable
+                                                  ? 'border-violet-300 text-violet-900'
+                                                  : 'border-emerald-300 text-emerald-900'
+                                              }`}
+                                            >
                                               {formatPhaseLabel(getRecordPhase(student))}
                                             </span>
-                                            {student.spotPromotedFromWaitlist && (
+                                            {student.spotPromotedFromWaitlist && !isVacated && (
                                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-600 text-white font-bold inline-flex items-center gap-1">
                                                 <ArrowRightLeft className="w-2.5 h-2.5" />
                                                 <span>Promoted from Waitlist</span>
@@ -1202,39 +1603,101 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                             )}
                                           </div>
                                           {student.spotPromotedFromWaitlist &&
-                                            student.spotSeatTransferredFrom && (
+                                            student.spotSeatTransferredFrom &&
+                                            !isVacated && (
                                               <div className="text-[10px] text-teal-800 mt-0.5 font-medium">
                                                 Seat transferred from {student.spotSeatTransferredFrom}
                                               </div>
                                             )}
+                                          {isVacated && student.spotSeatTransferredTo && (
+                                            <div
+                                              className={`text-[10px] mt-0.5 font-semibold inline-flex items-center gap-1 ${
+                                                isUnreachable ? 'text-violet-900' : 'text-rose-900'
+                                              }`}
+                                            >
+                                              <ArrowRightLeft className="w-2.5 h-2.5 shrink-0" />
+                                              <span>Seat transferred to: {student.spotSeatTransferredTo}</span>
+                                            </div>
+                                          )}
                                         </td>
 
-                                        <td className="py-3 px-3 font-mono text-[11px] text-emerald-900 whitespace-nowrap">
+                                        <td
+                                          className={`py-3 px-3 font-mono text-[11px] whitespace-nowrap ${
+                                            isDenied
+                                              ? 'text-rose-900'
+                                              : isUnreachable
+                                              ? 'text-violet-900'
+                                              : 'text-emerald-900'
+                                          }`}
+                                        >
                                           <span className="inline-flex items-center gap-1">
-                                            <Phone className="w-3 h-3 text-emerald-700" />
+                                            <Phone
+                                              className={`w-3 h-3 ${
+                                                isDenied
+                                                  ? 'text-rose-700'
+                                                  : isUnreachable
+                                                  ? 'text-violet-700'
+                                                  : 'text-emerald-700'
+                                              }`}
+                                            />
                                             {student.mobileNumber || student.mobile || '-'}
                                           </span>
                                         </td>
 
-                                        <td className="py-3 px-3 font-mono font-bold text-emerald-950 tabular-nums whitespace-nowrap">
+                                        <td className={`py-3 px-3 font-mono font-bold tabular-nums whitespace-nowrap ${textToneClass}`}>
                                           {typeof student.maxMarks === 'number' && student.maxMarks > 0
                                             ? student.maxMarks
                                             : '-'}
                                         </td>
 
-                                        <td className="py-3 px-3 font-mono font-bold text-emerald-950 tabular-nums whitespace-nowrap">
+                                        <td className={`py-3 px-3 font-mono font-bold tabular-nums whitespace-nowrap ${textToneClass}`}>
                                           {typeof student.marksSecured === 'number' &&
                                           student.marksSecured >= 0
                                             ? student.marksSecured
                                             : '-'}
                                         </td>
 
-                                        <td className="py-3 px-3 font-mono font-extrabold text-emerald-950 tabular-nums whitespace-nowrap">
+                                        <td className={`py-3 px-3 font-mono font-extrabold tabular-nums whitespace-nowrap ${textToneClass}`}>
                                           {student.percentage.toFixed(2)}%
                                         </td>
 
                                         <td className="py-3 px-3">
-                                          {canManage ? (
+                                          {isVacated ? (
+                                            <div className="flex flex-wrap items-center gap-2">
+                                              <span
+                                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-white text-[11px] font-bold shadow-xs ${
+                                                  isUnreachable ? 'bg-violet-600' : 'bg-rose-600'
+                                                }`}
+                                              >
+                                                <XCircle className="w-3.5 h-3.5" />
+                                                <span>
+                                                  {isUnreachable
+                                                    ? 'Unreachable'
+                                                    : 'Denied to Take Admission'}
+                                                </span>
+                                              </span>
+                                              {isAdmin && (
+                                                <button
+                                                  type="button"
+                                                  disabled={isBusy}
+                                                  onClick={() => setUndoTarget(student)}
+                                                  className={`px-2.5 py-1 rounded-lg bg-white border text-[11px] font-bold inline-flex items-center gap-1 transition-all cursor-pointer shadow-xs disabled:opacity-50 ${
+                                                    isUnreachable
+                                                      ? 'text-violet-800 border-violet-400 hover:bg-violet-600 hover:text-white hover:border-violet-700'
+                                                      : 'text-rose-800 border-rose-400 hover:bg-rose-600 hover:text-white hover:border-rose-700'
+                                                  }`}
+                                                  title={`Undo ${
+                                                    isUnreachable
+                                                      ? 'Unreachable'
+                                                      : 'Denied to Take Admission'
+                                                  } (Admin confirmation required)`}
+                                                >
+                                                  <Undo2 className="w-3 h-3" />
+                                                  <span>Undo</span>
+                                                </button>
+                                              )}
+                                            </div>
+                                          ) : canManage ? (
                                             <div
                                               className="flex flex-wrap items-center gap-1.5"
                                               role="group"
@@ -1268,9 +1731,25 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                                     ? 'bg-sky-600 text-white border-sky-700 shadow-sm'
                                                     : 'bg-white text-sky-900 border-sky-300 hover:bg-sky-100'
                                                 }`}
+                                                title="Confirm admission and decrease vacancy by 1 in this subject"
                                               >
                                                 Admitted
                                               </button>
+
+                                              {isAdmitted && (
+                                                <button
+                                                  type="button"
+                                                  disabled={isBusy}
+                                                  onClick={() =>
+                                                    handleStatusDecision(student, 'Selected')
+                                                  }
+                                                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer border bg-amber-50 text-amber-900 border-amber-400 hover:bg-amber-600 hover:text-white hover:border-amber-700 inline-flex items-center gap-1 disabled:opacity-50"
+                                                  title="Undo admission and restore 1 vacancy in this subject"
+                                                >
+                                                  <Undo2 className="w-3 h-3" />
+                                                  <span>Undo Admission</span>
+                                                </button>
+                                              )}
 
                                               <button
                                                 type="button"
@@ -1311,6 +1790,20 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                             </span>
                                           )}
                                         </td>
+
+                                        {isAdmin && (
+                                          <td className="py-3 px-3 text-right whitespace-nowrap">
+                                            <button
+                                              type="button"
+                                              onClick={() => openEditModal(student)}
+                                              className="px-3 py-1.5 text-xs font-bold rounded-lg bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-acid-400 hover:to-acid-500 hover:text-cobalt-950 text-snow-50 transition-all inline-flex items-center gap-1.5 ml-auto whitespace-nowrap cursor-pointer shadow-sm"
+                                              title="Edit Maximum Mark & Secure Mark (Admin only)"
+                                            >
+                                              <Pencil className="w-3 h-3" />
+                                              <span>Edit</span>
+                                            </button>
+                                          </td>
+                                        )}
                                       </tr>
                                     );
                                   })}
@@ -1354,6 +1847,9 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                     <th className="py-2.5 px-3 font-mono">Secure Mark</th>
                                     <th className="py-2.5 px-3 font-mono">Mark (%)</th>
                                     <th className="py-2.5 px-3">Queue Status</th>
+                                    {isAdmin && (
+                                      <th className="py-2.5 px-3 text-right">Action</th>
+                                    )}
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-amber-200">
@@ -1434,6 +1930,20 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                           </span>
                                         )}
                                       </td>
+
+                                      {isAdmin && (
+                                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                                          <button
+                                            type="button"
+                                            onClick={() => openEditModal(student)}
+                                            className="px-3 py-1.5 text-xs font-bold rounded-lg bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-acid-400 hover:to-acid-500 hover:text-cobalt-950 text-snow-50 transition-all inline-flex items-center gap-1.5 ml-auto whitespace-nowrap cursor-pointer shadow-sm"
+                                            title="Edit Maximum Mark & Secure Mark (Admin only)"
+                                          >
+                                            <Pencil className="w-3 h-3" />
+                                            <span>Edit</span>
+                                          </button>
+                                        </td>
+                                      )}
                                     </tr>
                                   ))}
                                 </tbody>
@@ -1442,97 +1952,6 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                           )}
                         </div>
                       )}
-
-                      {/* 3. DENIED / UNREACHABLE SECTION (ROSE / VIOLET THEME — shown when applicable) */}
-                      {group.deniedList.length > 0 &&
-                        (categoryFilter === 'all' || categoryFilter === 'denied') && (
-                          <div className="rounded-xl border-2 border-rose-300 overflow-hidden bg-rose-50/40">
-                            <div className="bg-rose-700 text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
-                                <XCircle className="w-4 h-4 text-rose-200 shrink-0" />
-                                <span className="text-xs font-extrabold uppercase tracking-wider">
-                                  Denied / Unreachable (Seat Transferred)
-                                </span>
-                              </div>
-                              <span className="text-[11px] font-mono font-bold bg-rose-900/60 px-2 py-0.5 rounded tabular-nums">
-                                {group.deniedList.length} Candidate
-                                {group.deniedList.length === 1 ? '' : 's'}
-                              </span>
-                            </div>
-
-                            <div className="overflow-x-auto">
-                              <table className="w-full text-left text-xs">
-                                <thead className="bg-rose-100/90 text-rose-950 font-bold border-b border-rose-300">
-                                  <tr>
-                                    <th className="py-2 px-3 font-mono">Barcode No.</th>
-                                    <th className="py-2 px-3">Candidate Name</th>
-                                    <th className="py-2 px-3 font-mono">Mark (%)</th>
-                                    <th className="py-2 px-3">Decision &amp; Seat Transfer</th>
-                                    {isAdmin && (
-                                      <th className="py-2 px-3 text-right">Action</th>
-                                    )}
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-rose-200">
-                                  {group.deniedList.map((student) => {
-                                    const isUnreachable =
-                                      student.spotAdmissionStatus === 'Unreachable';
-                                    return (
-                                    <tr key={student.id} className="bg-rose-50/80">
-                                      <td className="py-2.5 px-3 font-mono font-bold text-rose-950 whitespace-nowrap">
-                                        {student.barcodeNumber}
-                                      </td>
-                                      <td className="py-2.5 px-3 font-bold text-rose-950">
-                                        {student.applicantName || student.name}
-                                      </td>
-                                      <td className="py-2.5 px-3 font-mono font-bold text-rose-950 tabular-nums whitespace-nowrap">
-                                        {student.percentage.toFixed(2)}%
-                                      </td>
-                                      <td className="py-2.5 px-3">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                          <span
-                                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-white text-[11px] font-bold ${
-                                              isUnreachable ? 'bg-violet-600' : 'bg-rose-600'
-                                            }`}
-                                          >
-                                            {isUnreachable
-                                              ? 'Unreachable'
-                                              : 'Denied to Take Admission'}
-                                          </span>
-                                          {student.spotSeatTransferredTo && (
-                                            <span className="text-[11px] text-rose-900 font-medium inline-flex items-center gap-1">
-                                              <ArrowRightLeft className="w-3 h-3 text-rose-700" />
-                                              <span>Seat transferred to: {student.spotSeatTransferredTo}</span>
-                                            </span>
-                                          )}
-                                        </div>
-                                      </td>
-                                      {isAdmin && (
-                                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                                          <button
-                                            type="button"
-                                            disabled={busyStudentId === student.id}
-                                            onClick={() => setUndoTarget(student)}
-                                            className="px-3 py-1.5 rounded-lg bg-white hover:bg-rose-600 text-rose-800 hover:text-white border border-rose-300 hover:border-rose-700 text-[11px] font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer shadow-xs disabled:opacity-50"
-                                            title={`Undo ${
-                                              isUnreachable
-                                                ? 'Unreachable'
-                                                : 'Denied to Take Admission'
-                                            } (Admin confirmation required)`}
-                                          >
-                                            <Undo2 className="w-3.5 h-3.5" />
-                                            <span>Undo</span>
-                                          </button>
-                                        </td>
-                                      )}
-                                    </tr>
-                                    );
-                                  })}
-                                </tbody>
-                              </table>
-                            </div>
-                          </div>
-                        )}
                     </div>
                   </div>
                 );
@@ -1762,7 +2181,9 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                     const key = row.id || getVacancyDocId(row.subject);
                     const deptKey = getOfficialDepartmentTitle(row.subject);
                     const isCustom = spotAdmissionOverrideByDeptKey.has(deptKey);
-                    const draftValue = vacancyDrafts[key] ?? String(Number(row.vacantSeats) || 0);
+                    const admittedInDept = admittedCountByDeptKey.get(deptKey) || 0;
+                    const draftValue =
+                      vacancyDrafts[key] ?? String(getRemainingVacantSeats(deptKey));
 
                     return (
                       <div
@@ -1777,6 +2198,11 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-cobalt-100 text-cobalt-800 font-semibold">
                               {row.stream}
                             </span>
+                            {admittedInDept > 0 && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 border border-sky-300 text-sky-900 font-bold">
+                                {admittedInDept} Admitted
+                              </span>
+                            )}
                             {isCustom && (
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-acid-200 border border-acid-400 text-cobalt-950 font-bold">
                                 Spot Admission Only
@@ -1840,6 +2266,173 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                 >
                   <Save className="w-3.5 h-3.5" />
                   <span>{isSavingVacancies ? 'Saving...' : 'Save Spot Admission Vacancies'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin-Only Edit Maximum Mark & Secure Mark Modal (Matches Spot Reporting & Waiting Lists) */}
+      {isAdmin && editingCandidate && (
+        <div
+          className="fixed inset-0 z-50 bg-cobalt-950/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-spot-admission-candidate-title"
+          onClick={closeEditModal}
+        >
+          <div
+            className="bg-snow-50 border border-cobalt-200 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 px-5 py-4 flex items-center justify-between">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-widest text-acid-300">
+                  Admin Spot Admission Editor
+                </div>
+                <h3
+                  id="edit-spot-admission-candidate-title"
+                  className="text-lg font-bold text-snow-50 font-outfit"
+                >
+                  Edit Maximum Mark &amp; Secure Mark
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeEditModal}
+                disabled={isSavingEdit}
+                className="p-1.5 rounded-lg bg-cobalt-900/50 hover:bg-cobalt-900 text-snow-50 transition-colors cursor-pointer disabled:opacity-50"
+                aria-label="Close edit dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEdit} className="p-5 space-y-4">
+              {editError && (
+                <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-lg px-3.5 py-2 text-xs font-semibold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              {/* Read-only Candidate Details */}
+              <div className="bg-snow-200/80 border border-cobalt-200 rounded-xl p-3.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cobalt-700 font-semibold">Applicant Name</span>
+                  <span className="font-bold text-cobalt-950 text-right">
+                    {editingCandidate.applicantName || editingCandidate.name}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cobalt-700 font-semibold">Barcode Number</span>
+                  <span className="font-mono font-bold text-cobalt-950">
+                    {editingCandidate.barcodeNumber}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cobalt-700 font-semibold">Stream &amp; Honours</span>
+                  <span className="font-semibold text-cobalt-950 text-right">
+                    {editingCandidate.stream} · {editingCandidate.majorSubject || editingCandidate.subject}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cobalt-700 font-semibold">Category / Quota</span>
+                  <span className="font-mono font-semibold text-cobalt-950">
+                    {editingCandidate.socialCategory || editingCandidate.category}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cobalt-700 font-semibold">Current Mark (%)</span>
+                  <span className="font-mono font-semibold text-cobalt-950 tabular-nums">
+                    {editingCandidate.percentage.toFixed(2)}%
+                  </span>
+                </div>
+              </div>
+
+              {/* Editable Maximum Mark & Secure Mark Inputs Only */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label
+                    htmlFor="spot-admission-edit-max-marks-input"
+                    className="block font-bold text-cobalt-900 mb-1.5"
+                  >
+                    Maximum Mark <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    id="spot-admission-edit-max-marks-input"
+                    type="number"
+                    required
+                    autoFocus
+                    min={1}
+                    step="0.01"
+                    placeholder="e.g. 600"
+                    value={editMaxMarks}
+                    onChange={(e) => setEditMaxMarks(e.target.value)}
+                    className="w-full bg-snow-200 border-2 border-cobalt-400 focus:border-cobalt-700 rounded-lg px-3.5 py-2.5 text-sm text-cobalt-950 font-mono font-bold focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="spot-admission-edit-secure-marks-input"
+                    className="block font-bold text-cobalt-900 mb-1.5"
+                  >
+                    Secure Mark <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    id="spot-admission-edit-secure-marks-input"
+                    type="number"
+                    required
+                    min={0}
+                    step="0.01"
+                    placeholder="e.g. 480"
+                    value={editMarksSecured}
+                    onChange={(e) => setEditMarksSecured(e.target.value)}
+                    className="w-full bg-snow-200 border-2 border-cobalt-400 focus:border-cobalt-700 rounded-lg px-3.5 py-2.5 text-sm text-cobalt-950 font-mono font-bold focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Auto-Calculated Percentage Read-Only Preview */}
+              <div className="rounded-xl bg-emerald-50 border border-emerald-300 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-bold text-emerald-950">Adjusted Percentage (%)</div>
+                  <div className="text-[11px] text-emerald-800">
+                    Automatically calculated from Maximum Mark &amp; Secure Mark
+                  </div>
+                </div>
+                <span className="text-base font-extrabold font-mono text-emerald-900 tabular-nums">
+                  {computedEditPercentage !== null
+                    ? `${computedEditPercentage.toFixed(2)}%`
+                    : '--'}
+                </span>
+              </div>
+
+              <p className="text-[11px] text-cobalt-700 leading-relaxed">
+                Only Maximum Mark and Secure Mark can be edited. Percentage updates automatically
+                {editingCandidateSubjects.length > 1
+                  ? ` across all ${editingCandidateSubjects.length} subjects (${editingCandidateSubjects.join(', ')}) for this student, and students in each subject are re-sorted by the new Mark (%).`
+                  : ', and students in this subject are automatically re-sorted by the new Mark (%).'}
+              </p>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-cobalt-200">
+                <button
+                  type="button"
+                  onClick={closeEditModal}
+                  disabled={isSavingEdit}
+                  className="px-4 py-2 rounded-lg border border-cobalt-300 bg-snow-100 hover:bg-snow-200 text-xs font-bold text-cobalt-900 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingEdit || computedEditPercentage === null}
+                  className="px-4 py-2 rounded-lg bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-xs font-bold text-cobalt-950 transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-60"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{isSavingEdit ? 'Saving...' : 'Save Marks'}</span>
                 </button>
               </div>
             </form>
