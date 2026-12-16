@@ -259,37 +259,65 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setIsSaving(true);
     setParseError(null);
     try {
-      const isSelectionRound = isSelectionRoundType(targetRound);
+      const isSelectionRound = targetSection === 'selection';
+      const effectiveRound: RoundType = isSelectionRound
+        ? isSelectionRoundType(targetRound)
+          ? targetRound
+          : 'selection_round_1'
+        : isSpotRoundType(targetRound)
+        ? targetRound
+        : 'spot_round_1';
       const defaultStatus: CandidateStatus = isSelectionRound
         ? 'Selected'
-        : targetRound === 'waiting_list'
+        : effectiveRound === 'waiting_list'
         ? 'Waiting'
         : 'Spot Eligible';
-      const candidatesToPublish: MeritRecord[] = parsedPreview.candidates.map((c, idx) => ({
-        ...c,
-        phase: targetPhase,
-        roundType: targetRound,
-        status: c.status || defaultStatus,
-        ...(isSelectionRound
-          ? {}
-          : {
-              waitingRank: c.waitingRank || String(c.rank || idx + 1),
-              spotDestination: 'oic_spot_console' as const,
-            }),
-        updatedAt: new Date().toISOString(),
-      }));
+      const nowIso = new Date().toISOString();
+      const candidatesToPublish: MeritRecord[] = parsedPreview.candidates.map((c, idx) => {
+        if (isSelectionRound) {
+          const {
+            spotDestination: _omitSpotDest,
+            spotPublished: _omitSpotPub,
+            spotPublishedAt: _omitSpotPubAt,
+            spotListCategory: _omitSpotCat,
+            spotAdmissionStatus: _omitSpotStatus,
+            ...cleanSelectionCandidate
+          } = c;
+          void _omitSpotDest;
+          void _omitSpotPub;
+          void _omitSpotPubAt;
+          void _omitSpotCat;
+          void _omitSpotStatus;
+          return {
+            ...cleanSelectionCandidate,
+            phase: targetPhase,
+            roundType: effectiveRound,
+            reportingConsole: 'oic_reporting',
+            status: cleanSelectionCandidate.status || defaultStatus,
+            updatedAt: nowIso,
+          };
+        }
+
+        return {
+          ...c,
+          phase: targetPhase,
+          roundType: effectiveRound,
+          reportingConsole: 'oic_spot_reporting',
+          status: c.status || defaultStatus,
+          waitingRank: c.waitingRank || String(c.rank || idx + 1),
+          spotDestination: 'oic_spot_console' as const,
+          updatedAt: nowIso,
+        };
+      });
 
       await onAddRecords(candidatesToPublish, syncMode === 'replace');
 
       const phaseLabel = formatPhaseLabel(targetPhase);
-      const roundLabel = formatRoundLabel(targetRound);
-      const destinationLabel = isSelectionRound
-        ? 'Selection Rounds & Status'
-        : 'OIC Spot Reporting Console';
+      const roundLabel = formatRoundLabel(effectiveRound);
       setSuccessMessage(
         isSelectionRound
-          ? `Successfully synced ${candidatesToPublish.length} student records to ${phaseLabel} · ${roundLabel}! Sent to ${destinationLabel} and reflected in OIC Reporting Console.`
-          : `Successfully synced ${candidatesToPublish.length} student records to ${phaseLabel} · ${roundLabel}! Sent directly to OIC Spot Reporting Console.`
+          ? `Successfully synced ${candidatesToPublish.length} student records to ${phaseLabel} · ${roundLabel}! Sent exclusively to OIC Reporting Console.`
+          : `Successfully synced ${candidatesToPublish.length} student records to ${phaseLabel} · ${roundLabel}! Sent exclusively to OIC Spot Reporting Console.`
       );
       setReflectedOicInfo({
         count: candidatesToPublish.length,
@@ -371,6 +399,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         ? Number(((parsedManualSecured / parsedManualMax) * 100).toFixed(2))
         : 80.0;
 
+    const isSelectionManual = targetSection === 'selection';
+    const effectiveManualRound: RoundType = isSelectionManual
+      ? isSelectionRoundType(targetRound)
+        ? targetRound
+        : 'selection_round_1'
+      : isSpotRoundType(targetRound)
+      ? targetRound
+      : 'spot_round_1';
+
     const newCandidate: MeritRecord = {
       id: `manual_${manualBarcode.trim()}_${Date.now()}`,
       barcodeNumber: manualBarcode.trim().toUpperCase(),
@@ -389,14 +426,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       majorSubject: manualMajorSubject.trim(),
       subject: manualMajorSubject.trim(),
       phase: targetPhase,
-      roundType: targetRound,
+      roundType: effectiveManualRound,
+      reportingConsole: isSelectionManual ? 'oic_reporting' : 'oic_spot_reporting',
       category: manualSocialCategory.toUpperCase(),
       email: manualEmail.trim() || `${manualName.toLowerCase().replace(/\s+/g, '.')}@admission.in`,
       rank: parseInt(manualRank, 10) || 1,
       status: manualStatus,
       reportingDate: manualAdmissionDate.trim() || '2026-11-06',
       reportingTime: '10:00 AM - 01:00 PM',
-      ...(isSelectionRoundType(targetRound)
+      ...(isSelectionManual
         ? {}
         : {
             waitingRank: manualRank.trim() || '1',
@@ -411,18 +449,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     try {
       await onAddRecords([newCandidate]);
       setShowManualForm(false);
-      const isSelectionRound = isSelectionRoundType(targetRound);
       const phaseLabel = formatPhaseLabel(targetPhase);
-      const roundLabel = formatRoundLabel(targetRound);
+      const roundLabel = formatRoundLabel(effectiveManualRound);
       setSuccessMessage(
-        `Candidate ${manualName} added to ${phaseLabel} · ${roundLabel} and sent to ${
-          isSelectionRound ? 'Selection Rounds & Status' : 'OIC Spot Reporting Console'
+        `Candidate ${manualName} added to ${phaseLabel} · ${roundLabel} and sent exclusively to ${
+          isSelectionManual ? 'OIC Reporting Console' : 'OIC Spot Reporting Console'
         }!`
       );
       setReflectedOicInfo({
         count: 1,
         roundName: `${phaseLabel} · ${roundLabel}`,
-        section: isSelectionRound ? 'selection' : 'spot',
+        section: isSelectionManual ? 'selection' : 'spot',
       });
       setManualBarcode('');
       setManualName('');
@@ -1477,7 +1514,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <p className="text-xs text-cobalt-700">
                       {isSelectionConfigured && targetPhase && targetRound
                         ? `Target: ${formatPhaseLabel(targetPhase)} · ${formatRoundLabel(targetRound)} → ${
-                            targetSection === 'selection' ? 'Selection Rounds & Status' : 'OIC Spot Reporting Console'
+                            targetSection === 'selection' ? 'OIC Reporting Console' : 'OIC Spot Reporting Console'
                           }`
                         : !targetPhase
                         ? 'Compulsory: Select Admission Phase (Phase I, Phase II, or Phase III) above first'
@@ -1507,7 +1544,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         )}
                         {targetRound && (
                           <span className="text-[10px] font-mono font-bold text-cobalt-950 bg-acid-300 border border-acid-500 px-2 py-0.5 rounded-md">
-                            → {isSelectionRoundType(targetRound) ? 'Selection Rounds & Status' : 'OIC Spot Reporting Console'}
+                            → {targetSection === 'selection' ? 'OIC Reporting Console' : 'OIC Spot Reporting Console'}
                           </span>
                         )}
                       </div>
@@ -1519,7 +1556,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin text-cobalt-950" /> : <CheckCircle2 className="w-3.5 h-3.5 text-cobalt-950" />}
                         <span>
                           {targetSection === 'selection'
-                            ? 'Confirm & Send to Selection Rounds & Status'
+                            ? 'Confirm & Send to OIC Reporting Console'
                             : 'Confirm & Send to OIC Spot Reporting Console'}
                         </span>
                       </button>

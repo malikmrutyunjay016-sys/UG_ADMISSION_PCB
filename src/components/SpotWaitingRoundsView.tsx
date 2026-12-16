@@ -14,6 +14,7 @@ import {
   formatDefaultNoticeDate,
   getOfficialDepartmentTitle,
 } from '../utils/spotDocumentExporter';
+import { exportCandidatesToExcel } from '../utils/excelParser';
 import {
   Search,
   Filter,
@@ -967,6 +968,23 @@ export const SpotWaitingRoundsView: React.FC<SpotWaitingRoundsViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+          {filteredRecords.length > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                exportCandidatesToExcel(
+                  filteredRecords,
+                  `Panchayat_College_Spot_Waiting_List_${new Date().toISOString().split('T')[0]}.xlsx`,
+                  undefined,
+                  { isSpotConsole: true }
+                )
+              }
+              className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-xs font-bold text-cobalt-950 transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              <span>Export Excel ({filteredRecords.length})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => openVacancyModal()}

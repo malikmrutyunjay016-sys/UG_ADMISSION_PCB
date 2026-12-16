@@ -247,6 +247,8 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
       {
         ...reportingErrorCandidate,
         status: 'Rejected',
+        verifiedAt: '',
+        verifiedBy: '',
         notes: `ERROR REPORTED by ${officerDesc} on ${now.toLocaleDateString('en-IN')} at ${now.toLocaleTimeString('en-IN', {
           hour: '2-digit',
           minute: '2-digit',
@@ -295,6 +297,8 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
       {
         ...denyingAdmissionCandidate,
         status: 'Rejected',
+        verifiedAt: '',
+        verifiedBy: '',
         notes: `ADMISSION DENIED by ${officerDesc} on ${now.toLocaleDateString('en-IN')} at ${now.toLocaleTimeString('en-IN', {
           hour: '2-digit',
           minute: '2-digit',
@@ -334,6 +338,8 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
       {
         ...candidate,
         status: 'Reported & Verified',
+        verifiedAt: now.toISOString(),
+        verifiedBy: officerDesc,
         notes: `Documents verified & approved by ${officerDesc} on ${now.toLocaleDateString('en-IN')} at ${now.toLocaleTimeString(
           'en-IN',
           { hour: '2-digit', minute: '2-digit' }
@@ -366,6 +372,8 @@ export const VerificationOfficerConsole: React.FC<VerificationOfficerConsoleProp
       {
         ...candidate,
         status: isSpotAdmission ? 'Spot Eligible' : 'Reported',
+        verifiedAt: '',
+        verifiedBy: '',
         ...(isSpotAdmission
           ? {
               spotListCategory: 'provisionally_selected' as const,

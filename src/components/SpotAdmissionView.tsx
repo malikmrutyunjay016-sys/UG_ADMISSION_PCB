@@ -10,6 +10,7 @@ import {
   isSpotRoundType,
 } from '../utils/phaseRoundUtils';
 import { getOfficialDepartmentTitle } from '../utils/spotDocumentExporter';
+import { exportCandidatesToExcel } from '../utils/excelParser';
 import { getVacancyDocId } from '../data/seedData';
 import {
   Search,
@@ -34,6 +35,7 @@ import {
   Building2,
   Pencil,
   Save,
+  Download,
 } from 'lucide-react';
 
 interface SpotAdmissionViewProps {
@@ -97,6 +99,10 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
   const [copiedBarcode, setCopiedBarcode] = useState<string | null>(null);
   const [busyStudentId, setBusyStudentId] = useState<string | null>(null);
   const [undoTarget, setUndoTarget] = useState<MeritRecord | null>(null);
+  const [admittedActionConfirm, setAdmittedActionConfirm] = useState<{
+    student: MeritRecord;
+    nextStatus: 'Selected' | 'Denied to Take Admission' | 'Unreachable';
+  } | null>(null);
   const [statusFeedback, setStatusFeedback] = useState<{
     type: 'success' | 'transfer' | 'info';
     message: string;
@@ -418,13 +424,28 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
   //   to the next eligible waiting-list student in that same Honours subject
   const handleStatusDecision = async (
     student: MeritRecord,
-    nextStatus: SpotAdmissionStatus
+    nextStatus: SpotAdmissionStatus,
+    skipAdminConfirm = false
   ) => {
     if (!canManage || !onBatchUpdateRecords) return;
     if (busyStudentId) return;
 
     const currentStatus: SpotAdmissionStatus = student.spotAdmissionStatus || 'Selected';
     if (currentStatus === nextStatus) return;
+
+    // Require explicit Admin confirmation whenever an already-Admitted student is changed
+    // via Undo Admission (Selected), Denied to Take Admission, or Unreachable.
+    if (currentStatus === 'Admitted' && !skipAdminConfirm) {
+      if (!isAdmin) return;
+      if (
+        nextStatus === 'Selected' ||
+        nextStatus === 'Denied to Take Admission' ||
+        nextStatus === 'Unreachable'
+      ) {
+        setAdmittedActionConfirm({ student, nextStatus });
+      }
+      return;
+    }
 
     const nowIso = new Date().toISOString();
     const studentName = student.applicantName || student.name;
@@ -463,6 +484,7 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
           ...student,
           spotListCategory: 'provisionally_selected',
           spotAdmissionStatus: nextStatus,
+          spotStatusUpdatedAt: nowIso,
           spotSeatTransferredTo: nextEligible
             ? `${nextEligible.applicantName || nextEligible.name} (${nextEligible.barcodeNumber})`
             : 'No waiting-list candidate remaining',
@@ -486,6 +508,7 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
             ...nextEligible,
             spotListCategory: 'provisionally_selected',
             spotAdmissionStatus: 'Selected',
+            spotStatusUpdatedAt: nowIso,
             spotPromotedFromWaitlist: true,
             spotSeatTransferredFrom: `${studentName} (${student.barcodeNumber})`,
             reportingDate: nextEligible.reportingDate || nowIso.split('T')[0],
@@ -515,6 +538,7 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
           ...student,
           spotListCategory: 'provisionally_selected',
           spotAdmissionStatus: nextStatus,
+          spotStatusUpdatedAt: nowIso,
           status:
             nextStatus === 'Admitted'
               ? 'Admission Confirmed'
@@ -602,7 +626,53 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
     return findPromotedRecipient(undoTarget);
   }, [undoTarget, publishedRecords]);
 
-  // Execute confirmed Admin undo for a Denied to Take Admission student
+  // Preview details for Admin confirmation modal when modifying an already-Admitted student
+  const admittedConfirmPreview = useMemo(() => {
+    if (!admittedActionConfirm) return null;
+    const { student, nextStatus } = admittedActionConfirm;
+    const deptKey = getOfficialDepartmentTitle(student.majorSubject || student.subject || '');
+    const deptDisplay = student.majorSubject || student.subject || deptKey;
+    const configuredSeats = Math.max(0, Number(vacancyByDeptKey.get(deptKey)?.vacantSeats) || 0);
+    const currentAdmittedCount = admittedCountByDeptKey.get(deptKey) || 0;
+    const prevRemainingVacancy = Math.max(0, configuredSeats - currentAdmittedCount);
+    const nextRemainingVacancy = Math.max(
+      0,
+      configuredSeats - Math.max(0, currentAdmittedCount - 1)
+    );
+
+    let nextEligibleWaitlist: MeritRecord | null = null;
+    if (isSeatVacatedStatus(nextStatus)) {
+      const eligible = publishedRecords
+        .filter((r) => {
+          if (r.id === student.id) return false;
+          const rDept = getOfficialDepartmentTitle(r.majorSubject || r.subject || '');
+          if (rDept !== deptKey) return false;
+          if (r.spotListCategory !== 'waiting_list') return false;
+          if (isSeatVacatedStatus(r.spotAdmissionStatus)) return false;
+          if (r.spotAdmissionStatus === 'Admitted') return false;
+          return true;
+        })
+        .sort(sortBySpotMerit);
+      nextEligibleWaitlist = eligible[0] || null;
+    }
+
+    return {
+      deptDisplay,
+      prevRemainingVacancy,
+      nextRemainingVacancy,
+      nextEligibleWaitlist,
+    };
+  }, [admittedActionConfirm, vacancyByDeptKey, admittedCountByDeptKey, publishedRecords]);
+
+  // Execute confirmed Admin status change on an already-Admitted student
+  const handleConfirmAdmittedAction = async () => {
+    if (!isAdmin || !admittedActionConfirm || busyStudentId) return;
+    const { student, nextStatus } = admittedActionConfirm;
+    await handleStatusDecision(student, nextStatus, true);
+    setAdmittedActionConfirm(null);
+  };
+
+  // Execute confirmed Admin undo for a Denied to Take Admission or Unreachable student
   const handleConfirmUndoDenied = async () => {
     if (!isAdmin || !undoTarget || !onBatchUpdateRecords || busyStudentId) return;
 
@@ -626,8 +696,10 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
         ...student,
         spotListCategory: 'provisionally_selected',
         spotAdmissionStatus: 'Selected',
+        spotStatusUpdatedAt: nowIso,
         spotSeatTransferredTo: '',
         spotSeatTransferredToId: '',
+        reportingDate: student.reportingDate || nowIso.split('T')[0],
         status: 'Spot Eligible',
         updatedAt: nowIso,
       };
@@ -1187,6 +1259,28 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
               </span>
             </button>
           )}
+          {publishedRecords.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const ordered = honoursGroups.flatMap((g) => [
+                  ...g.provisionallySelected,
+                  ...g.waitingList,
+                ]);
+                exportCandidatesToExcel(
+                  ordered.length > 0 ? ordered : publishedRecords,
+                  `Panchayat_College_Spot_Admission_Register_${new Date().toISOString().split('T')[0]}.xlsx`,
+                  undefined,
+                  { isSpotConsole: true }
+                );
+              }}
+              className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 text-xs font-bold transition-all inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm"
+              title="Export Spot Admission list with all milestone dates & times to Excel"
+            >
+              <Download className="w-3.5 h-3.5 text-acid-400" />
+              <span>Export Excel</span>
+            </button>
+          )}
           {onOpenSpotLists && (
             <button
               type="button"
@@ -1713,7 +1807,7 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                                     : 'Denied to Take Admission'}
                                                 </span>
                                               </span>
-                                              {isAdmin && (
+                                              {isAdmin ? (
                                                 <button
                                                   type="button"
                                                   disabled={isBusy}
@@ -1732,6 +1826,31 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                                   <Undo2 className="w-3 h-3" />
                                                   <span>Undo</span>
                                                 </button>
+                                              ) : canManage ? (
+                                                <span
+                                                  className={`inline-flex items-center gap-1 text-[10px] font-semibold ${
+                                                    isUnreachable ? 'text-violet-800' : 'text-rose-800'
+                                                  }`}
+                                                  title="Only Admin can undo Denied to Take Admission or Unreachable"
+                                                >
+                                                  <Lock className="w-3 h-3" />
+                                                  <span>Admin required to undo</span>
+                                                </span>
+                                              ) : null}
+                                            </div>
+                                          ) : isAdmitted && !isAdmin ? (
+                                            <div className="flex flex-wrap items-center gap-2">
+                                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border bg-sky-600 text-white border-sky-700">
+                                                Admitted
+                                              </span>
+                                              {canManage && (
+                                                <span
+                                                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-900"
+                                                  title="Admin confirmation is required to undo admission or mark an admitted student Denied/Unreachable"
+                                                >
+                                                  <Lock className="w-3 h-3" />
+                                                  <span>Admin required to modify</span>
+                                                </span>
                                               )}
                                             </div>
                                           ) : canManage ? (
@@ -1753,6 +1872,11 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                                     ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm'
                                                     : 'bg-white text-emerald-900 border-emerald-300 hover:bg-emerald-100'
                                                 }`}
+                                                title={
+                                                  isAdmitted
+                                                    ? 'Undo admission and restore to Selected (Admin confirmation required)'
+                                                    : 'Mark as Selected'
+                                                }
                                               >
                                                 Selected
                                               </button>
@@ -1773,7 +1897,7 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                                 Admitted
                                               </button>
 
-                                              {isAdmitted && (
+                                              {isAdmitted && isAdmin && (
                                                 <button
                                                   type="button"
                                                   disabled={isBusy}
@@ -1781,7 +1905,7 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                                     handleStatusDecision(student, 'Selected')
                                                   }
                                                   className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer border bg-amber-50 text-amber-900 border-amber-400 hover:bg-amber-600 hover:text-white hover:border-amber-700 inline-flex items-center gap-1 disabled:opacity-50"
-                                                  title="Undo admission and restore 1 vacancy in this subject"
+                                                  title="Undo admission and restore 1 vacancy in this subject (Admin confirmation required)"
                                                 >
                                                   <Undo2 className="w-3 h-3" />
                                                   <span>Undo Admission</span>
@@ -1798,7 +1922,11 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                                   )
                                                 }
                                                 className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer border bg-white text-rose-800 border-rose-300 hover:bg-rose-600 hover:text-white hover:border-rose-700 disabled:opacity-50"
-                                                title="Marks student Denied to Take Admission and transfers the seat to the next eligible Waiting List candidate in this Honours"
+                                                title={
+                                                  isAdmitted
+                                                    ? 'Mark admitted student Denied to Take Admission (Admin confirmation required)'
+                                                    : 'Marks student Denied to Take Admission and transfers the seat to the next eligible Waiting List candidate in this Honours'
+                                                }
                                               >
                                                 Denied to Take Admission
                                               </button>
@@ -1810,7 +1938,11 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                                                   handleStatusDecision(student, 'Unreachable')
                                                 }
                                                 className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer border bg-white text-violet-800 border-violet-300 hover:bg-violet-600 hover:text-white hover:border-violet-700 disabled:opacity-50"
-                                                title="Marks student Unreachable and transfers the seat to the next eligible Waiting List candidate in this Honours"
+                                                title={
+                                                  isAdmitted
+                                                    ? 'Mark admitted student Unreachable (Admin confirmation required)'
+                                                    : 'Marks student Unreachable and transfers the seat to the next eligible Waiting List candidate in this Honours'
+                                                }
                                               >
                                                 Unreachable
                                               </button>
@@ -1998,6 +2130,194 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
         </>
       )}
 
+      {/* Admin Confirmation Modal for Modifying an Already-Admitted Student */}
+      {isAdmin && admittedActionConfirm && admittedConfirmPreview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-cobalt-950/70 backdrop-blur-xs animate-fadeIn"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admitted-action-confirm-modal-title"
+          onClick={() => {
+            if (!busyStudentId) setAdmittedActionConfirm(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md bg-snow-50 border border-cobalt-200 rounded-2xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              className={`px-5 py-4 flex items-center justify-between gap-3 ${
+                admittedActionConfirm.nextStatus === 'Denied to Take Admission'
+                  ? 'bg-gradient-to-r from-rose-700 to-rose-600'
+                  : admittedActionConfirm.nextStatus === 'Unreachable'
+                  ? 'bg-gradient-to-r from-violet-700 to-violet-600'
+                  : 'bg-gradient-to-r from-amber-600 to-amber-500'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 text-white">
+                <AlertTriangle className="w-5 h-5 text-amber-100 shrink-0" />
+                <h3
+                  id="admitted-action-confirm-modal-title"
+                  className="text-sm font-bold font-outfit"
+                >
+                  Admin Confirmation Required
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(busyStudentId)}
+                onClick={() => setAdmittedActionConfirm(null)}
+                className="text-white/80 hover:text-white p-1 rounded-lg cursor-pointer disabled:opacity-50"
+                aria-label="Close confirmation dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs text-cobalt-900">
+              <p className="leading-relaxed">
+                <span className="font-bold text-cobalt-950">
+                  {admittedActionConfirm.student.applicantName ||
+                    admittedActionConfirm.student.name}
+                </span>{' '}
+                (
+                <span className="font-mono font-bold">
+                  {admittedActionConfirm.student.barcodeNumber}
+                </span>
+                ) is currently marked{' '}
+                <span className="font-bold text-sky-700">Admitted</span> in{' '}
+                <span className="font-bold text-cobalt-950">
+                  {admittedConfirmPreview.deptDisplay}
+                </span>
+                . Are you sure you want to{' '}
+                {admittedActionConfirm.nextStatus === 'Selected' ? (
+                  <span className="font-bold text-amber-800">Undo Admission</span>
+                ) : admittedActionConfirm.nextStatus === 'Denied to Take Admission' ? (
+                  <>
+                    mark this student as{' '}
+                    <span className="font-bold text-rose-700">Denied to Take Admission</span>
+                  </>
+                ) : (
+                  <>
+                    mark this student as{' '}
+                    <span className="font-bold text-violet-700">Unreachable</span>
+                  </>
+                )}
+                ?
+              </p>
+
+              <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 space-y-1.5 text-[11px] text-amber-950">
+                <div className="font-bold text-amber-900">What will happen on confirm:</div>
+                <ul className="list-disc pl-4 space-y-1">
+                  {admittedActionConfirm.nextStatus === 'Selected' ? (
+                    <li>
+                      Status will revert from <span className="font-bold text-sky-800">Admitted</span>{' '}
+                      back to <span className="font-bold text-emerald-800">Selected</span>.
+                    </li>
+                  ) : (
+                    <li>
+                      Student will remain listed in Provisionally Selected marked as{' '}
+                      <span
+                        className={`font-bold ${
+                          admittedActionConfirm.nextStatus === 'Unreachable'
+                            ? 'text-violet-800'
+                            : 'text-rose-800'
+                        }`}
+                      >
+                        {admittedActionConfirm.nextStatus}
+                      </span>
+                      .
+                    </li>
+                  )}
+                  <li>
+                    Remaining vacancy in{' '}
+                    <span className="font-bold">{admittedConfirmPreview.deptDisplay}</span> will be
+                    restored from{' '}
+                    <span className="font-mono font-bold">
+                      {admittedConfirmPreview.prevRemainingVacancy}
+                    </span>{' '}
+                    to{' '}
+                    <span className="font-mono font-bold">
+                      {admittedConfirmPreview.nextRemainingVacancy}
+                    </span>
+                    .
+                  </li>
+                  {admittedActionConfirm.student.rollNumber && (
+                    <li>
+                      Assigned College Roll No{' '}
+                      <span className="font-mono font-bold">
+                        {admittedActionConfirm.student.rollNumber}
+                      </span>{' '}
+                      will be revoked.
+                    </li>
+                  )}
+                  {isSeatVacatedStatus(admittedActionConfirm.nextStatus) &&
+                    (admittedConfirmPreview.nextEligibleWaitlist ? (
+                      <li>
+                        <span className="font-bold">
+                          {admittedConfirmPreview.nextEligibleWaitlist.applicantName ||
+                            admittedConfirmPreview.nextEligibleWaitlist.name}
+                        </span>{' '}
+                        (
+                        <span className="font-mono">
+                          {admittedConfirmPreview.nextEligibleWaitlist.barcodeNumber}
+                        </span>
+                        , {admittedConfirmPreview.nextEligibleWaitlist.percentage.toFixed(2)}%) from
+                        the Waiting List will be automatically promoted to{' '}
+                        <span className="font-bold text-emerald-800">Provisionally Selected</span>{' '}
+                        and sent to the Verification Console.
+                      </li>
+                    ) : (
+                      <li>
+                        No eligible Waiting List candidate remains for{' '}
+                        <span className="font-bold">{admittedConfirmPreview.deptDisplay}</span>.
+                      </li>
+                    ))}
+                </ul>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-cobalt-200">
+                <button
+                  type="button"
+                  disabled={Boolean(busyStudentId)}
+                  onClick={() => setAdmittedActionConfirm(null)}
+                  className="px-4 py-2 rounded-lg bg-snow-200 hover:bg-cobalt-100 text-cobalt-900 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busyStudentId)}
+                  onClick={handleConfirmAdmittedAction}
+                  className={`px-4 py-2 rounded-lg text-white font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm disabled:opacity-50 ${
+                    admittedActionConfirm.nextStatus === 'Denied to Take Admission'
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : admittedActionConfirm.nextStatus === 'Unreachable'
+                      ? 'bg-violet-600 hover:bg-violet-700'
+                      : 'bg-amber-600 hover:bg-amber-700'
+                  }`}
+                >
+                  {admittedActionConfirm.nextStatus === 'Selected' ? (
+                    <Undo2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {busyStudentId
+                      ? 'Updating...'
+                      : admittedActionConfirm.nextStatus === 'Selected'
+                      ? 'Confirm Undo Admission'
+                      : admittedActionConfirm.nextStatus === 'Denied to Take Admission'
+                      ? 'Confirm Denied'
+                      : 'Confirm Unreachable'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Admin Confirmation Modal for Undo Denied / Unreachable */}
       {isAdmin && undoTarget && (
         <div
@@ -2013,7 +2333,13 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
             className="w-full max-w-md bg-snow-50 border border-cobalt-200 rounded-2xl shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="bg-gradient-to-r from-rose-700 to-rose-600 px-5 py-4 flex items-center justify-between gap-3">
+            <div
+              className={`px-5 py-4 flex items-center justify-between gap-3 ${
+                undoTarget.spotAdmissionStatus === 'Unreachable'
+                  ? 'bg-gradient-to-r from-violet-700 to-violet-600'
+                  : 'bg-gradient-to-r from-rose-700 to-rose-600'
+              }`}
+            >
               <div className="flex items-center gap-2.5 text-white">
                 <AlertTriangle className="w-5 h-5 text-amber-200 shrink-0" />
                 <h3 id="undo-denied-modal-title" className="text-sm font-bold font-outfit">
@@ -2024,7 +2350,7 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                 type="button"
                 disabled={Boolean(busyStudentId)}
                 onClick={() => setUndoTarget(null)}
-                className="text-rose-100 hover:text-white p-1 rounded-lg cursor-pointer disabled:opacity-50"
+                className="text-white/80 hover:text-white p-1 rounded-lg cursor-pointer disabled:opacity-50"
                 aria-label="Close confirmation dialog"
               >
                 <X className="w-4 h-4" />
@@ -2063,7 +2389,11 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                     <span className="font-bold">
                       {undoTarget.applicantName || undoTarget.name}
                     </span>{' '}
-                    will be restored to <span className="font-bold text-emerald-800">Provisionally Selected (Selected)</span>.
+                    will be restored to{' '}
+                    <span className="font-bold text-emerald-800">
+                      Provisionally Selected (Selected)
+                    </span>{' '}
+                    and sent back to the Verification Console.
                   </li>
                   {undoPromotedRecipient &&
                   undoPromotedRecipient.spotListCategory === 'provisionally_selected' &&
@@ -2101,7 +2431,11 @@ export const SpotAdmissionView: React.FC<SpotAdmissionViewProps> = ({
                   type="button"
                   disabled={Boolean(busyStudentId)}
                   onClick={handleConfirmUndoDenied}
-                  className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm disabled:opacity-50"
+                  className={`px-4 py-2 rounded-lg text-white font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm disabled:opacity-50 ${
+                    undoTarget.spotAdmissionStatus === 'Unreachable'
+                      ? 'bg-violet-600 hover:bg-violet-700'
+                      : 'bg-rose-600 hover:bg-rose-700'
+                  }`}
                 >
                   <Undo2 className="w-3.5 h-3.5" />
                   <span>{busyStudentId ? 'Restoring...' : 'Confirm Undo'}</span>

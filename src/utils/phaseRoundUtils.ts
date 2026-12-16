@@ -33,6 +33,31 @@ export const isSpotRoundType = (roundType?: string): boolean => {
   );
 };
 
+/**
+ * Returns true ONLY for records uploaded under Selection Rounds (OIC Reporting Console).
+ * Strictly excludes Spot Reporting / Waiting List records.
+ */
+export const belongsToOicReportingConsole = (
+  record: Pick<MeritRecord, 'roundType' | 'reportingConsole' | 'spotDestination'>
+): boolean => {
+  if (record.reportingConsole === 'oic_spot_reporting') return false;
+  if (isSpotRoundType(record.roundType)) return false;
+  if (record.spotDestination) return false;
+  return isSelectionRoundType(record.roundType) || record.reportingConsole === 'oic_reporting';
+};
+
+/**
+ * Returns true ONLY for records uploaded under Spot Reporting (OIC Spot Reporting Console).
+ * Strictly excludes Selection Round records.
+ */
+export const belongsToOicSpotReportingConsole = (
+  record: Pick<MeritRecord, 'roundType' | 'reportingConsole'>
+): boolean => {
+  if (record.reportingConsole === 'oic_reporting') return false;
+  if (isSelectionRoundType(record.roundType)) return false;
+  return isSpotRoundType(record.roundType) || record.reportingConsole === 'oic_spot_reporting';
+};
+
 export const getRecordPhase = (record: Pick<MeritRecord, 'phase' | 'roundType'>): PhaseType => {
   if (record.phase === 'phase_1' || record.phase === 'phase_2' || record.phase === 'phase_3') {
     return record.phase;

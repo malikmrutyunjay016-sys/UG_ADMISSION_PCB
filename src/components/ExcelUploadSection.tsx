@@ -29,6 +29,7 @@ interface ExcelUploadSectionProps {
   adminSession?: AdminSession | null;
   onOpenLoginModal: () => void;
   onOpenOicReporting?: () => void;
+  onOpenOicSpotReporting?: () => void;
   onOpenSelectionRounds?: () => void;
   onOpenSpotRounds?: () => void;
 }
@@ -39,6 +40,7 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
   adminSession,
   onOpenLoginModal,
   onOpenOicReporting,
+  onOpenOicSpotReporting,
   onOpenSelectionRounds,
   onOpenSpotRounds,
 }) => {
@@ -123,32 +125,65 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
     setIsSaving(true);
     setParseError(null);
     try {
-      const isSelection = isSelectionRoundType(targetRound);
+      const isSelection = targetSection === 'selection';
+      const effectiveRound: RoundType = isSelection
+        ? isSelectionRoundType(targetRound)
+          ? targetRound
+          : 'selection_round_1'
+        : targetRound === 'waiting_list'
+        ? 'waiting_list'
+        : 'spot_round_1';
       const defaultStatus: CandidateStatus = isSelection
         ? 'Selected'
-        : targetRound === 'waiting_list'
+        : effectiveRound === 'waiting_list'
         ? 'Waiting'
         : 'Spot Eligible';
-      const updatedCandidates = parsedPreview.candidates.map((c, idx) => ({
-        ...c,
-        phase: targetPhase,
-        roundType: targetRound,
-        status: c.status || defaultStatus,
-        ...(isSelection
-          ? {}
-          : {
-              waitingRank: c.waitingRank || String(c.rank || idx + 1),
-              spotDestination: 'oic_spot_console' as const,
-            }),
-        updatedAt: new Date().toISOString(),
-      }));
+      const nowIso = new Date().toISOString();
+      const updatedCandidates: MeritRecord[] = parsedPreview.candidates.map((c, idx) => {
+        if (isSelection) {
+          const {
+            spotDestination: _omitSpotDest,
+            spotPublished: _omitSpotPub,
+            spotPublishedAt: _omitSpotPubAt,
+            spotListCategory: _omitSpotCat,
+            spotAdmissionStatus: _omitSpotStatus,
+            ...cleanSelectionCandidate
+          } = c;
+          void _omitSpotDest;
+          void _omitSpotPub;
+          void _omitSpotPubAt;
+          void _omitSpotCat;
+          void _omitSpotStatus;
+          return {
+            ...cleanSelectionCandidate,
+            phase: targetPhase,
+            roundType: effectiveRound,
+            reportingConsole: 'oic_reporting',
+            status: cleanSelectionCandidate.status || defaultStatus,
+            updatedAt: nowIso,
+          };
+        }
+
+        return {
+          ...c,
+          phase: targetPhase,
+          roundType: effectiveRound,
+          reportingConsole: 'oic_spot_reporting',
+          status: c.status || defaultStatus,
+          waitingRank: c.waitingRank || String(c.rank || idx + 1),
+          spotDestination: 'oic_spot_console' as const,
+          updatedAt: nowIso,
+        };
+      });
 
       await onAddRecords(updatedCandidates);
 
       const count = updatedCandidates.length;
       const phaseLabel = formatPhaseLabel(targetPhase);
-      const roundLabel = formatRoundLabel(targetRound);
-      const destinationLabel = isSelection ? 'Selection Rounds & Status' : 'Spot & Waiting Lists';
+      const roundLabel = formatRoundLabel(effectiveRound);
+      const targetConsoleLabel = isSelection
+        ? 'OIC Reporting Console'
+        : 'OIC Spot Reporting Console';
 
       setReflectedOicInfo({
         count,
@@ -156,7 +191,7 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
         section: isSelection ? 'selection' : 'spot',
       });
       setSuccessMessage(
-        `Successfully imported ${count} students from "${file?.name || 'Excel'}" to ${phaseLabel} · ${roundLabel}. Sent to ${destinationLabel} and reflected in OIC Reporting Console.`
+        `Successfully imported ${count} students from "${file?.name || 'Excel'}" to ${phaseLabel} · ${roundLabel}. Sent exclusively to ${targetConsoleLabel}.`
       );
 
       setParsedPreview(null);
@@ -179,10 +214,17 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
       return;
     }
 
-    const isSelection = isSelectionRoundType(targetRound);
+    const isSelection = targetSection === 'selection';
+    const effectiveRound: RoundType = isSelection
+      ? isSelectionRoundType(targetRound)
+        ? targetRound
+        : 'selection_round_1'
+      : targetRound === 'waiting_list'
+      ? 'waiting_list'
+      : 'spot_round_1';
     const derivedStatus: CandidateStatus = isSelection
       ? manualStatus
-      : targetRound === 'waiting_list'
+      : effectiveRound === 'waiting_list'
       ? 'Waiting'
       : 'Spot Eligible';
 
@@ -196,7 +238,8 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
       subject: manualSubject,
       majorSubject: manualSubject,
       phase: targetPhase,
-      roundType: targetRound,
+      roundType: effectiveRound,
+      reportingConsole: isSelection ? 'oic_reporting' : 'oic_spot_reporting',
       percentage: parseFloat(manualPercentage) || 0,
       mobile: manualMobile.trim() || '9876543210',
       mobileNumber: manualMobile.trim() || '9876543210',
@@ -463,7 +506,7 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
                   View in Spot &amp; Waiting Lists
                 </button>
               )}
-              {onOpenOicReporting && (
+              {reflectedOicInfo.section === 'selection' && onOpenOicReporting && (
                 <button
                   type="button"
                   onClick={onOpenOicReporting}
@@ -471,6 +514,16 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
                 >
                   <ShieldCheck className="w-3.5 h-3.5 text-cobalt-950" />
                   <span>OIC Reporting Console</span>
+                </button>
+              )}
+              {reflectedOicInfo.section === 'spot' && onOpenOicSpotReporting && (
+                <button
+                  type="button"
+                  onClick={onOpenOicSpotReporting}
+                  className="px-3.5 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold text-xs rounded-lg transition-colors cursor-pointer shrink-0 whitespace-nowrap flex items-center gap-1.5 shadow-sm"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-cobalt-950" />
+                  <span>OIC Spot Reporting Console</span>
                 </button>
               )}
             </div>
@@ -491,7 +544,7 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
                   </span>
                 )}
                 <span className="text-[10px] font-mono font-bold text-cobalt-950 bg-acid-300 border border-acid-500 px-2 py-0.5 rounded-md">
-                  → {isSelectionRoundType(targetRound) ? 'Selection Rounds & Status' : 'Spot & Waiting Lists'}
+                  → {targetSection === 'selection' ? 'OIC Reporting Console' : 'OIC Spot Reporting Console'}
                 </span>
               </div>
               <p className="text-[11px] text-cobalt-800">
@@ -509,9 +562,9 @@ export const ExcelUploadSection: React.FC<ExcelUploadSectionProps> = ({
             >
               {isSaving ? <RefreshCw className="w-4 h-4 animate-spin text-cobalt-950" /> : <CheckCircle2 className="w-4 h-4 text-cobalt-950" />}
               <span>
-                {isSelectionRoundType(targetRound)
-                  ? 'Confirm & Send to Selection Rounds & Status'
-                  : 'Confirm & Send to Spot & Waiting Lists'}
+                {targetSection === 'selection'
+                  ? 'Confirm & Send to OIC Reporting Console'
+                  : 'Confirm & Send to OIC Spot Reporting Console'}
               </span>
             </button>
           </div>

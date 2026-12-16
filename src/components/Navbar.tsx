@@ -34,6 +34,7 @@ interface NavbarProps {
   canAccessVerification?: boolean;
   canAccessOicRollNo?: boolean;
   reportingCount?: number;
+  oicReportingCount?: number;
   spotReportingCount?: number;
   spotAdmissionCount?: number;
   verifiedCount?: number;
@@ -59,6 +60,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   canAccessVerification = false,
   canAccessOicRollNo = false,
   reportingCount = 0,
+  oicReportingCount = 0,
   spotReportingCount = 0,
   spotAdmissionCount = 0,
   verifiedCount = 0,
@@ -587,7 +589,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <ShieldCheck className={`w-4 h-4 ${activeTab === 'oic' ? 'text-cobalt-950' : 'text-cobalt-600'}`} />
                     <span>OIC Reporting Console</span>
                   </span>
-                  <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'oic' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
+                  {oicReportingCount > 0 ? (
+                    <span
+                      className={`text-[10px] font-mono font-bold tabular-nums px-2 py-0.5 rounded-md ${
+                        activeTab === 'oic'
+                          ? 'bg-cobalt-950 text-acid-400'
+                          : 'bg-cobalt-100 text-cobalt-800'
+                      }`}
+                    >
+                      {oicReportingCount}
+                    </span>
+                  ) : (
+                    <ChevronRight className={`w-3.5 h-3.5 ${activeTab === 'oic' ? 'text-cobalt-950' : 'text-cobalt-400'}`} />
+                  )}
                 </button>
               )}
 

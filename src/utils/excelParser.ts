@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import { MeritRecord, PhaseType, RoundType, CandidateStatus, StreamType } from '../types/admission';
 import { getTokenForCandidate } from './tokenManager';
 import { formatPhaseLabel, formatRoundLabel, getRecordPhase, isSpotRoundType } from './phaseRoundUtils';
+import { computeStudentMilestones, splitMilestoneDateAndTime } from './milestoneManager';
 
 // Helper to convert Excel serial dates or various date string formats to standard YYYY-MM-DD
 function parseExcelDate(val: any): string {
@@ -500,6 +501,8 @@ export function parseExcelFile(
             email: cleanEmail,
             ...(defaultPhase ? { phase: defaultPhase } : {}),
             roundType: defaultRound,
+            reportingConsole: preserveDuplicates ? 'oic_spot_reporting' : 'oic_reporting',
+            ...(preserveDuplicates ? { spotDestination: 'oic_spot_console' as const } : {}),
             category: cleanSocialCategory,
             rank: parsedRank,
             ...(cleanWaitingRank ? { waitingRank: cleanWaitingRank } : {}),
@@ -534,7 +537,8 @@ export function parseExcelFile(
 }
 
 /**
- * Exports candidate list into an Excel workbook containing the exact 10 admission fields.
+ * Exports candidate list into an Excel workbook containing all admission details
+ * along with complete Date & Time records for every admission milestone.
  */
 export function exportCandidatesToExcel(
   candidates: MeritRecord[], 
@@ -543,13 +547,28 @@ export function exportCandidatesToExcel(
   options?: { isSpotConsole?: boolean }
 ) {
   const isSpotExport = Boolean(options?.isSpotConsole);
+  const hasSpotRecords =
+    isSpotExport ||
+    candidates.some((c) => isSpotRoundType(c.roundType) || Boolean(c.spotPublished));
+
   const exportData = candidates.map((c, i) => {
     const tokenNum = isSpotExport ? 0 : getTokenForCandidate(c, tokenMap);
+    const milestones = c.milestones || computeStudentMilestones(c);
+
+    const m1 = splitMilestoneDateAndTime(milestones.provisionalSelection.completedAt);
+    const m2 = splitMilestoneDateAndTime(milestones.reportAtCollege.completedAt);
+    const m3 = splitMilestoneDateAndTime(milestones.physicalDocumentVerification.completedAt);
+    const m4 = splitMilestoneDateAndTime(milestones.finalRollNumberAllocation.completedAt);
+    const spotPub = splitMilestoneDateAndTime(c.spotPublishedAt);
+    const spotDecision = splitMilestoneDateAndTime(c.spotStatusUpdatedAt);
+    const lastUpd = splitMilestoneDateAndTime(c.updatedAt);
+
     const baseRow: Record<string, string | number> = {
       'Sl No': i + 1,
       'Barcode No': c.barcodeNumber,
       'Applicant Name': c.applicantName || c.name,
       ...(!isSpotExport && tokenNum > 0 ? { 'Token No': tokenNum } : {}),
+      'College Roll No': c.rollNumber || '',
     };
 
     if (isSpotExport) {
@@ -565,6 +584,22 @@ export function exportCandidatesToExcel(
       baseRow['Selection Category'] = c.selectionCategory || 'UR';
     }
 
+    const spotFields: Record<string, string> = hasSpotRecords
+      ? {
+          'Spot Published Date': spotPub.date,
+          'Spot Published Time': spotPub.time,
+          'Spot List Category':
+            c.spotListCategory === 'provisionally_selected'
+              ? 'Provisionally Selected'
+              : c.spotListCategory === 'waiting_list'
+              ? 'Waiting List'
+              : '',
+          'Spot Admission Status': c.spotAdmissionStatus || '',
+          'Spot Decision Date': spotDecision.date,
+          'Spot Decision Time': spotDecision.time,
+        }
+      : {};
+
     return {
       ...baseRow,
       'Mobile Number': c.mobileNumber || c.mobile,
@@ -574,13 +609,57 @@ export function exportCandidatesToExcel(
       'Admission Phase': formatPhaseLabel(getRecordPhase(c)),
       'Selection Round': formatRoundLabel(c.roundType),
       'Current Status': c.status,
-      'Reporting Time': c.reportingTime || '10:00 AM - 01:00 PM',
+
+      // Milestone 01: Provisional Selection
+      'Milestone 1 (Provisional Selection) Status': milestones.provisionalSelection.status,
+      'Milestone 1 (Provisional Selection) Date': m1.date,
+      'Milestone 1 (Provisional Selection) Time': m1.time,
+
+      // Milestone 02: Report at College
+      'Milestone 2 (Report at College) Status': milestones.reportAtCollege.status,
+      'Milestone 2 (Report at College) Date': m2.date,
+      'Milestone 2 (Report at College) Time': m2.time,
+
+      // Milestone 03: Physical Document Verification
+      'Milestone 3 (Document Verification) Status':
+        milestones.physicalDocumentVerification.reference ||
+        milestones.physicalDocumentVerification.status,
+      'Milestone 3 (Document Verification) Date': m3.date,
+      'Milestone 3 (Document Verification) Time': m3.time,
+      'Verified By': c.verifiedBy || '',
+
+      // Milestone 04: Final Roll Number Allocation / Admission Confirmation
+      'Milestone 4 (Roll Allocation / Admission) Status':
+        milestones.finalRollNumberAllocation.status,
+      'Milestone 4 (Roll Allocation / Admission) Date': m4.date,
+      'Milestone 4 (Roll Allocation / Admission) Time': m4.time,
+      'Roll Allotted By': c.rollAllottedBy || '',
+
+      ...spotFields,
+
+      'Last Updated Date': lastUpd.date,
+      'Last Updated Time': lastUpd.time,
       'Email Address': c.email,
-      'Remarks / Notes': c.notes || ''
+      'Remarks / Notes': c.notes || '',
     };
   });
 
   const worksheet = XLSX.utils.json_to_sheet(exportData);
+
+  // Auto-fit column widths so dates and times never appear truncated in Excel
+  if (exportData.length > 0) {
+    const headers = Object.keys(exportData[0]);
+    worksheet['!cols'] = headers.map((header) => {
+      let maxLen = header.length;
+      for (const row of exportData) {
+        const val = row[header as keyof typeof row];
+        const strLen = val !== undefined && val !== null ? String(val).length : 0;
+        if (strLen > maxLen) maxLen = strLen;
+      }
+      return { wch: Math.min(Math.max(maxLen + 3, 12), 46) };
+    });
+  }
+
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Merit_List');
   XLSX.writeFile(workbook, fileName);

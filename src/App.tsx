@@ -32,7 +32,12 @@ import {
 } from './data/seedData';
 import { syncRecordsWithLedger, isEligibleForVerificationConsole, clearTokenLedger } from './utils/tokenManager';
 import { syncRecordMilestones } from './utils/milestoneManager';
-import { getRecordPhase, isSpotRoundType } from './utils/phaseRoundUtils';
+import {
+  belongsToOicReportingConsole,
+  belongsToOicSpotReportingConsole,
+  getRecordPhase,
+  isSpotRoundType,
+} from './utils/phaseRoundUtils';
 import {
   StreamRollCountersMap,
   getDefaultRollCounters,
@@ -224,8 +229,11 @@ export default function App() {
   // Total count of applicants eligible for Verification Officer Console (OIC reported + published Spot Admission selected)
   const reportingApplicantsCount = meritRecords.filter(isEligibleForVerificationConsole).length;
 
-  // Total count of candidates in OIC Spot Reporting Console
-  const spotReportingCount = meritRecords.filter((r) => isSpotRoundType(r.roundType)).length;
+  // Isolated candidate lists for OIC Reporting Console (Selection Rounds only) vs OIC Spot Reporting Console (Spot Reporting only)
+  const oicReportingRecords = meritRecords.filter(belongsToOicReportingConsole);
+  const oicSpotReportingRecords = meritRecords.filter(belongsToOicSpotReportingConsole);
+  const oicReportingCount = oicReportingRecords.length;
+  const spotReportingCount = oicSpotReportingRecords.length;
 
   // Total count of verified applicants transferred to OIC Roll Number Console
   const verifiedApplicantsCount = meritRecords.filter(isVerifiedForRollAllotment).length;
@@ -641,7 +649,10 @@ export default function App() {
       const writePromises = syncedNewRecords.map((rec) => {
         const safeDocId = getSafeDocId(rec);
         const docRef = doc(db, 'merit_records', safeDocId);
-        return setDoc(docRef, rec, { merge: true });
+        const sanitized = Object.fromEntries(
+          Object.entries(rec).filter(([, value]) => value !== undefined)
+        );
+        return setDoc(docRef, sanitized, { merge: true });
       });
       await Promise.all([...deletePromises, ...writePromises]);
     } catch (error) {
@@ -1257,6 +1268,7 @@ export default function App() {
         canAccessVerification={canAccessVerification}
         canAccessOicRollNo={canAccessOicRollNo}
         reportingCount={reportingApplicantsCount}
+        oicReportingCount={oicReportingCount}
         spotReportingCount={spotReportingCount}
         spotAdmissionCount={spotAdmissionPublishedCount}
         verifiedCount={verifiedApplicantsCount}
@@ -1434,13 +1446,14 @@ export default function App() {
           )
         )}
 
-        {/* OIC Physical Reporting & Document Verification Console (Selection Rounds) */}
+        {/* OIC Physical Reporting & Document Verification Console (Selection Rounds only) */}
         {activeTab === 'oic' && (
           canAccessOicReporting ? (
             <OicReportingConsole
+              key="oic-reporting-console"
               consoleMode="selection"
               onClose={() => setActiveTab('home')}
-              records={meritRecords}
+              records={oicReportingRecords}
               onUpdateRecord={handleUpdateRecord}
               onAddRecords={handleAddRecords}
               adminSession={adminSession}
@@ -1457,13 +1470,14 @@ export default function App() {
           )
         )}
 
-        {/* OIC Spot Reporting Console */}
+        {/* OIC Spot Reporting Console (Spot Reporting only) */}
         {activeTab === 'oic_spot' && (
           canAccessOicSpotReporting ? (
             <OicReportingConsole
+              key="oic-spot-reporting-console"
               consoleMode="spot"
               onClose={() => setActiveTab('home')}
-              records={meritRecords}
+              records={oicSpotReportingRecords}
               onUpdateRecord={handleUpdateRecord}
               onAddRecords={handleAddRecords}
               adminSession={adminSession}

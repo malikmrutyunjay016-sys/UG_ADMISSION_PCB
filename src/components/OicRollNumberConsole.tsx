@@ -37,6 +37,7 @@ import {
   SlidersHorizontal,
   Save,
   Lock,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface OicRollNumberConsoleProps {
@@ -72,6 +73,7 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [allottingCandidate, setAllottingCandidate] = useState<MeritRecord | null>(null);
+  const [revokingCandidate, setRevokingCandidate] = useState<MeritRecord | null>(null);
   const [customRollNo, setCustomRollNo] = useState('');
   const [isConfirmAdmissionOnAllot, setIsConfirmAdmissionOnAllot] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -192,17 +194,54 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
         return true;
       })
       .sort((a, b) => {
-        if (a.rollNumber && b.rollNumber) {
-          return a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true, sensitivity: 'base' });
+        const hasRollA = Boolean(a.rollNumber && a.rollNumber.trim());
+        const hasRollB = Boolean(b.rollNumber && b.rollNumber.trim());
+
+        const parseTs = (val?: string) => {
+          if (!val) return 0;
+          const ms = Date.parse(val);
+          return Number.isNaN(ms) ? 0 : ms;
+        };
+
+        // Always show students with unassigned roll numbers at the top
+        if (!hasRollA && hasRollB) return -1;
+        if (hasRollA && !hasRollB) return 1;
+
+        // Among unassigned students, show the most recent students first
+        if (!hasRollA && !hasRollB) {
+          const getRecentTs = (r: MeritRecord) =>
+            Math.max(
+              parseTs(r.updatedAt),
+              parseTs(r.milestones?.physicalDocumentVerification?.completedAt),
+              parseTs(r.spotPublishedAt),
+              parseTs(r.reportingDate || r.admissionDate)
+            );
+
+          const tsA = getRecentTs(a);
+          const tsB = getRecentTs(b);
+          if (tsA !== tsB) return tsB - tsA;
+
+          const tokA = a.tokenNumber || 0;
+          const tokB = b.tokenNumber || 0;
+          if (tokA !== tokB) return tokB - tokA;
+
+          return b.percentage - a.percentage;
         }
-        if (a.rollNumber) return -1;
-        if (b.rollNumber) return 1;
 
-        const tokA = a.tokenNumber || 9999;
-        const tokB = b.tokenNumber || 9999;
-        if (tokA !== tokB) return tokA - tokB;
+        // Among already-assigned students (below unassigned), show most recently assigned roll numbers at the top
+        const getAssignedTs = (r: MeritRecord) =>
+          parseTs(r.rollAllottedAt) ||
+          parseTs(r.milestones?.finalRollNumberAllocation?.completedAt) ||
+          parseTs(r.updatedAt);
 
-        return b.percentage - a.percentage;
+        const assignedTsA = getAssignedTs(a);
+        const assignedTsB = getAssignedTs(b);
+        if (assignedTsA !== assignedTsB) return assignedTsB - assignedTsA;
+
+        return (b.rollNumber || '').localeCompare(a.rollNumber || '', undefined, {
+          numeric: true,
+          sensitivity: 'base',
+        });
       });
   }, [verifiedApplicants, streamFilter, statusFilter, subjectFilter, searchQuery]);
 
@@ -270,6 +309,7 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
           ? {
               spotListCategory: 'provisionally_selected' as const,
               spotAdmissionStatus: 'Admitted' as const,
+              spotStatusUpdatedAt: now.toISOString(),
             }
           : {}),
         notes: `${allottingCandidate.notes || ''} | Roll No ${rollTrimmed} allotted by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`.trim(),
@@ -325,6 +365,7 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
           ? {
               spotListCategory: 'provisionally_selected' as const,
               spotAdmissionStatus: 'Admitted' as const,
+              spotStatusUpdatedAt: now.toISOString(),
             }
           : {}),
         notes: `${candidate.notes || ''} | Roll No ${suggested} allotted by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`.trim(),
@@ -374,6 +415,7 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
           ? {
               spotListCategory: 'provisionally_selected' as const,
               spotAdmissionStatus: 'Selected' as const,
+              spotStatusUpdatedAt: now.toISOString(),
             }
           : {}),
         notes: `Roll Number allotment revoked by ${officerDesc} on ${now.toLocaleDateString('en-IN')}. Returned to unallotted verified queue.`,
@@ -384,6 +426,7 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
 
     try {
       await onUpdateRecord(updated);
+      setRevokingCandidate(null);
       setNotification({
         type: 'success',
         message: isSpotAdmission
@@ -447,6 +490,7 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
                 ? {
                     spotListCategory: 'provisionally_selected' as const,
                     spotAdmissionStatus: 'Admitted' as const,
+                    spotStatusUpdatedAt: now.toISOString(),
                   }
                 : {}),
               notes: `${cand.notes || ''} | Batch Roll No ${rollVal} allotted by ${officerDesc} on ${now.toLocaleDateString('en-IN')}.`.trim(),
@@ -758,7 +802,10 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
                     <tr
                       key={candidate.id || candidate.barcodeNumber}
                       className={`hover:bg-cobalt-50/70 transition-colors ${
-                        allottingCandidate?.id === candidate.id ? 'bg-cobalt-50' : ''
+                        allottingCandidate?.id === candidate.id ||
+                        revokingCandidate?.id === candidate.id
+                          ? 'bg-cobalt-50'
+                          : ''
                       }`}
                     >
                       <td className="py-2.5 px-3.5 text-center">
@@ -901,10 +948,11 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
                               </button>
 
                               <button
-                                onClick={() => handleResetRollNumber(candidate)}
+                                type="button"
+                                onClick={() => setRevokingCandidate(candidate)}
                                 disabled={isSubmitting}
-                                className="p-1.5 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-rose-600 hover:to-rose-700 text-snow-50 rounded-lg transition-colors cursor-pointer"
-                                title="Revoke assigned roll number and return to unallotted queue"
+                                className="p-1.5 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-rose-600 hover:to-rose-700 text-snow-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                                title="Undo / revoke assigned roll number (confirmation required)"
                               >
                                 <RotateCcw className="w-3.5 h-3.5 text-snow-50" />
                               </button>
@@ -1280,6 +1328,118 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
                 </div>
               </div>
             </form>
+          </div>,
+          document.body
+        )}
+
+      {/* Confirmation Modal for Undoing / Revoking an Assigned Roll Number */}
+      {revokingCandidate &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] bg-cobalt-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="revoke-roll-confirm-title"
+            onClick={() => {
+              if (!isSubmitting) setRevokingCandidate(null);
+            }}
+          >
+            <div
+              className="w-full max-w-md bg-snow-50 border border-cobalt-200 rounded-2xl shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="bg-gradient-to-r from-rose-700 to-rose-600 px-5 py-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-white">
+                  <AlertTriangle className="w-5 h-5 text-amber-200 shrink-0" />
+                  <div>
+                    <h3 id="revoke-roll-confirm-title" className="text-sm font-bold font-outfit">
+                      Confirm Undo Assigned Roll Number
+                    </h3>
+                    <p className="text-[11px] text-rose-100">
+                      OIC Roll Number / Admin Confirmation Required
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => setRevokingCandidate(null)}
+                  className="text-white/80 hover:text-white p-1 rounded-lg cursor-pointer disabled:opacity-50"
+                  aria-label="Close confirmation dialog"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 text-xs text-cobalt-900">
+                <p className="leading-relaxed">
+                  Are you sure you want to undo assigned College Roll Number{' '}
+                  <span className="font-mono font-black text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded">
+                    {revokingCandidate.rollNumber}
+                  </span>{' '}
+                  for{' '}
+                  <span className="font-bold text-cobalt-950">
+                    {revokingCandidate.applicantName || revokingCandidate.name}
+                  </span>{' '}
+                  (<span className="font-mono font-bold">{revokingCandidate.barcodeNumber}</span>) in{' '}
+                  <span className="font-bold text-cobalt-950">
+                    {revokingCandidate.stream} ·{' '}
+                    {revokingCandidate.majorSubject || revokingCandidate.subject}
+                  </span>
+                  ?
+                </p>
+
+                <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 space-y-1.5 text-[11px] text-amber-950">
+                  <div className="font-bold text-amber-900">What will happen on confirm:</div>
+                  <ul className="list-disc pl-4 space-y-1">
+                    <li>
+                      Roll Number{' '}
+                      <span className="font-mono font-bold">{revokingCandidate.rollNumber}</span>{' '}
+                      will be cleared and the candidate will return to the{' '}
+                      <span className="font-bold">Unassigned</span> queue.
+                    </li>
+                    <li>
+                      Status will revert from{' '}
+                      <span className="font-bold">Admission Confirmed</span> back to{' '}
+                      <span className="font-bold">Reported &amp; Verified</span>.
+                    </li>
+                    {isSpotRoundType(revokingCandidate.roundType) &&
+                      revokingCandidate.spotPublished === true && (
+                        <li>
+                          In <span className="font-bold">Spot Admission</span>, status will revert
+                          from <span className="font-bold text-sky-800">Admitted</span> back to{' '}
+                          <span className="font-bold text-emerald-800">Selected</span> and 1
+                          vacancy will be restored in{' '}
+                          <span className="font-bold">
+                            {revokingCandidate.majorSubject || revokingCandidate.subject}
+                          </span>
+                          .
+                        </li>
+                      )}
+                  </ul>
+                </div>
+
+                <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-cobalt-200">
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => setRevokingCandidate(null)}
+                    className="px-4 py-2 rounded-lg bg-snow-200 hover:bg-cobalt-100 text-cobalt-900 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => handleResetRollNumber(revokingCandidate)}
+                    className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{isSubmitting ? 'Undoing...' : 'Confirm Undo Roll No'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>,
           document.body
         )}

@@ -76,18 +76,23 @@ export interface MeritRecord {
   status: CandidateStatus;
   reportingDate?: string;
   reportingTime?: string;
+  reportedAt?: string;         // ISO timestamp when candidate physically reported at OIC Desk
   tokenNumber?: number;        // Daily token number assigned upon reporting (0 when removed on undo)
   tokenDate?: string;          // Standardized date key (YYYY-MM-DD) for token sequence scope
   retiredDailyTokens?: Array<{ tokenNumber: number; tokenDate: string }>; // Tokens removed via undo and retired for that day
+  verifiedAt?: string;         // ISO timestamp when physical documents were verified
+  verifiedBy?: string;         // Officer name who verified documents
   rollNumber?: string;         // College Class Roll Number (e.g. BS26-001, BA26-045, BC26-012)
   rollAllottedAt?: string;     // Timestamp when roll number was allotted
   rollAllottedBy?: string;     // Officer name who allotted roll number
   milestones?: StudentMilestones; // Persisted 4-stage e-Admission milestone progress
+  reportingConsole?: 'oic_reporting' | 'oic_spot_reporting'; // Isolates Selection Round uploads to OIC Reporting Console and Spot uploads to OIC Spot Reporting Console
   spotDestination?: 'oic_spot_console' | 'spot_waiting_list'; // Routes Spot Reporting uploads to OIC Spot Reporting Console
   spotPublished?: boolean;     // True once published from Spot Reporting & Waiting Lists to Spot Admission
   spotPublishedAt?: string;    // ISO timestamp when transferred to Spot Admission
   spotListCategory?: SpotListCategory; // Provisionally Selected vs Waiting List in Spot Admission
   spotAdmissionStatus?: SpotAdmissionStatus; // Selected, Admitted, or Denied to Take Admission
+  spotStatusUpdatedAt?: string; // ISO timestamp of latest Spot Admission status decision
   spotMeritRank?: number;      // 1-based Honours merit rank assigned on publish
   spotPromotedFromWaitlist?: boolean; // True when promoted from Waiting List after a seat denial
   spotSeatTransferredFrom?: string;   // Candidate name/barcode whose denied seat was transferred to this student

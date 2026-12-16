@@ -5,6 +5,8 @@ import { parseExcelFile, exportCandidatesToExcel, downloadSampleTemplate } from 
 import { assignPermanentDailyToken, getTokenForCandidate, releaseAndRetireTokenForCandidate } from '../utils/tokenManager';
 import { syncRecordMilestones } from '../utils/milestoneManager';
 import {
+  belongsToOicReportingConsole,
+  belongsToOicSpotReportingConsole,
   formatPhaseLabel,
   formatRoundLabel,
   getRecordPhase,
@@ -84,12 +86,12 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
     setUploadError(null);
   }, [isSpotConsole]);
 
-  if (isOpen === false) return null;
-
   const consoleRecords = useMemo(
     () =>
       records.filter((r) =>
-        isSpotConsole ? isSpotRoundType(r.roundType) : !isSpotRoundType(r.roundType)
+        isSpotConsole
+          ? belongsToOicSpotReportingConsole(r)
+          : belongsToOicReportingConsole(r)
       ),
     [records, isSpotConsole]
   );
@@ -104,6 +106,8 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
     return Array.from(subjects).sort((a, b) => a.localeCompare(b));
   }, [consoleRecords, selectedStream]);
 
+  if (isOpen === false) return null;
+
   const handleDirectExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -113,28 +117,54 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
     setUploadSuccess(null);
 
     try {
-      const targetRoundForUpload: RoundType = isSpotConsole ? 'spot_round_1' : uploadRound;
+      const targetRoundForUpload: RoundType = isSpotConsole
+        ? 'spot_round_1'
+        : isSelectionRoundType(uploadRound)
+        ? uploadRound
+        : 'selection_round_1';
       const result = await parseExcelFile(file, targetRoundForUpload, uploadPhase);
-      const isSelection = isSelectionRoundType(targetRoundForUpload);
-      const formatted: MeritRecord[] = result.candidates.map((c, idx) => ({
-        ...c,
-        phase: uploadPhase,
-        roundType: targetRoundForUpload,
-        status:
-          c.status ||
-          (isSelection ? 'Selected' : targetRoundForUpload === 'waiting_list' ? 'Waiting' : 'Spot Eligible'),
-        ...(isSelection
-          ? {}
-          : {
-              waitingRank: c.waitingRank || String(c.rank || idx + 1),
-              spotDestination: 'oic_spot_console' as const,
-            }),
-        updatedAt: new Date().toISOString(),
-      }));
+      const isSelection = !isSpotConsole && isSelectionRoundType(targetRoundForUpload);
+      const nowIso = new Date().toISOString();
+      const formatted: MeritRecord[] = result.candidates.map((c, idx) => {
+        if (isSelection) {
+          const {
+            spotDestination: _omitSpotDest,
+            spotPublished: _omitSpotPub,
+            spotPublishedAt: _omitSpotPubAt,
+            spotListCategory: _omitSpotCat,
+            spotAdmissionStatus: _omitSpotStatus,
+            ...cleanSelectionCandidate
+          } = c;
+          void _omitSpotDest;
+          void _omitSpotPub;
+          void _omitSpotPubAt;
+          void _omitSpotCat;
+          void _omitSpotStatus;
+          return {
+            ...cleanSelectionCandidate,
+            phase: uploadPhase,
+            roundType: targetRoundForUpload,
+            reportingConsole: 'oic_reporting',
+            status: cleanSelectionCandidate.status || 'Selected',
+            updatedAt: nowIso,
+          };
+        }
+
+        return {
+          ...c,
+          phase: uploadPhase,
+          roundType: targetRoundForUpload,
+          reportingConsole: 'oic_spot_reporting',
+          status: c.status || (targetRoundForUpload === 'waiting_list' ? 'Waiting' : 'Spot Eligible'),
+          waitingRank: c.waitingRank || String(c.rank || idx + 1),
+          spotDestination: 'oic_spot_console' as const,
+          updatedAt: nowIso,
+        };
+      });
       await onAddRecords(formatted);
       setUploadSuccess(
         `Successfully ingested ${formatted.length} students from Excel into ${formatPhaseLabel(uploadPhase)} · ${formatRoundLabel(targetRoundForUpload)} (${
-          isSpotConsole ? 'OIC Spot Reporting Console' : 'OIC Reporting Console'
+          isSpotConsole ? 'OIC Spot Reporting Console only' : 'OIC Reporting Console only'
         }). Data is now live.`
       );
       setTimeout(() => setUploadSuccess(null), 5000);
@@ -169,7 +199,8 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
         status: 'Reported',
         admissionDate: dateStr,
         reportingDate: dateStr,
-        reportingTime: candidate.reportingTime || timeStr,
+        reportingTime: timeStr,
+        reportedAt: now.toISOString(),
         tokenNumber,
         tokenDate,
         ...(isSpotRecord ? { spotDestination: 'spot_waiting_list' as const } : {}),
@@ -221,6 +252,7 @@ export const OicReportingConsole: React.FC<OicReportingConsoleProps> = ({
           admissionDate: '',
           reportingDate: '',
           reportingTime: '',
+          reportedAt: '',
           tokenNumber: 0,
           tokenDate: '',
           ...(isSpotRecord ? { spotDestination: 'oic_spot_console' as const } : {}),
