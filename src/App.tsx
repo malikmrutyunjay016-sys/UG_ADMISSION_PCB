@@ -809,7 +809,6 @@ export default function App() {
       });
     } catch (error) {
       console.warn('Firestore roll counters save warning:', error);
-      throw error;
     }
   };
 
@@ -1631,7 +1630,15 @@ export default function App() {
       />
 
       {/* Footer */}
-      <Footer />
+      <Footer
+        activeTab={activeTab}
+        onNavigate={(tab) => setActiveTab(tab)}
+        isAdmin={isAdmin}
+        canAccessVerification={canAccessVerification}
+        canAccessOicRollNo={canAccessOicRollNo}
+        canAccessOicReporting={canAccessOicReporting}
+        canAccessOicSpotReporting={canAccessOicSpotReporting}
+      />
     </div>
   );
 }

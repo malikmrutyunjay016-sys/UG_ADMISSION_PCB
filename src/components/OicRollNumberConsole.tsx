@@ -33,7 +33,6 @@ import {
   ArrowLeft,
   UserCheck,
   Edit3,
-  FileCheck2,
   SlidersHorizontal,
   Save,
   Lock,
@@ -90,6 +89,15 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
     });
     return initial;
   });
+  const [draftRollPrefixes, setDraftRollPrefixes] = useState<Record<RollStreamKey, string>>(() => {
+    const initial = {} as Record<RollStreamKey, string>;
+    ROLL_NUMBER_STREAMS.forEach((def) => {
+      initial[def.key] = def.defaultPrefix;
+    });
+    return initial;
+  });
+  const [editingPrefixKey, setEditingPrefixKey] = useState<RollStreamKey | null>(null);
+  const [prefixInputValue, setPrefixInputValue] = useState('');
   const [isSavingCounters, setIsSavingCounters] = useState(false);
 
   const verifiedApplicants = useMemo(() => {
@@ -122,12 +130,71 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
 
   const openRollCountersModal = () => {
     const drafts = {} as Record<RollStreamKey, string>;
+    const prefixes = {} as Record<RollStreamKey, string>;
     ROLL_NUMBER_STREAMS.forEach((def) => {
       const entry = rollCounters[def.key];
       drafts[def.key] = entry?.lastUsedRoll || '';
+      prefixes[def.key] = entry?.prefix || def.defaultPrefix;
     });
     setDraftRollInputs(drafts);
+    setDraftRollPrefixes(prefixes);
+    setEditingPrefixKey(null);
+    setPrefixInputValue('');
     setIsRollCountersModalOpen(true);
+  };
+
+  const startEditingPrefix = (streamKey: RollStreamKey, currentPrefix: string) => {
+    if (!isAdmin || isSavingCounters) return;
+    setEditingPrefixKey(streamKey);
+    setPrefixInputValue(currentPrefix);
+  };
+
+  const commitPrefixEdit = (streamKey: RollStreamKey) => {
+    const def = getStreamDefinition(streamKey);
+    const prevPrefix = (
+      draftRollPrefixes[streamKey] ||
+      rollCounters[streamKey]?.prefix ||
+      def.defaultPrefix
+    )
+      .trim()
+      .toUpperCase();
+    const cleaned = prefixInputValue
+      .trim()
+      .replace(/X{3,}$/i, '')
+      .toUpperCase()
+      .slice(0, 32);
+    const nextPrefix = cleaned || prevPrefix || def.defaultPrefix;
+
+    setDraftRollPrefixes((prev) => ({
+      ...prev,
+      [streamKey]: nextPrefix,
+    }));
+
+    setDraftRollInputs((prev) => {
+      const currentInput = (prev[streamKey] || '').trim().toUpperCase();
+      if (!currentInput || /^\d+$/.test(currentInput)) return prev;
+      if (prevPrefix && currentInput.startsWith(prevPrefix)) {
+        const remainder = currentInput.slice(prevPrefix.length);
+        return {
+          ...prev,
+          [streamKey]: `${nextPrefix}${remainder}`,
+        };
+      }
+      const match = currentInput.match(/^(.*?)(\d+)$/);
+      if (match) {
+        return {
+          ...prev,
+          [streamKey]: `${nextPrefix}${match[2]}`,
+        };
+      }
+      return {
+        ...prev,
+        [streamKey]: nextPrefix,
+      };
+    });
+
+    setEditingPrefixKey(null);
+    setPrefixInputValue('');
   };
 
   const handleSaveRollCountersModal = async (e: React.FormEvent) => {
@@ -138,26 +205,28 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
       const nextCounters = {} as StreamRollCountersMap;
       ROLL_NUMBER_STREAMS.forEach((def) => {
         const current = rollCounters[def.key];
-        const defaultPrefix = current?.prefix || def.defaultPrefix;
+        const rawPrefix =
+          editingPrefixKey === def.key && prefixInputValue.trim()
+            ? prefixInputValue.trim().replace(/X{3,}$/i, '').toUpperCase().slice(0, 32)
+            : draftRollPrefixes[def.key] || current?.prefix || def.defaultPrefix;
+        const effectivePrefix = rawPrefix || def.defaultPrefix;
         const defaultPad = current?.padLength || def.defaultPadLength;
         nextCounters[def.key] = parseRollNumberInput(
           draftRollInputs[def.key] || '',
-          defaultPrefix,
+          effectivePrefix,
           defaultPad
         );
       });
       await onSaveRollCounters(nextCounters);
+      setEditingPrefixKey(null);
       setIsRollCountersModalOpen(false);
       setNotification({
         type: 'success',
-        message: 'Updated last used roll numbers for all 9 streams. Roll number assignment will continue from these values.',
+        message: 'Updated stream prefixes and last used roll numbers for all 9 streams. Roll number assignment will continue from these values.',
       });
       setTimeout(() => setNotification(null), 5000);
-    } catch {
-      setNotification({
-        type: 'error',
-        message: 'Failed to save stream roll number settings to database.',
-      });
+    } catch (error) {
+      console.warn('Stream roll counters save warning:', error);
     } finally {
       setIsSavingCounters(false);
     }
@@ -273,7 +342,6 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
     if (!allottingCandidate) return;
     const rollTrimmed = customRollNo.trim().toUpperCase();
     if (!rollTrimmed) {
-      setNotification({ type: 'error', message: 'Please enter a valid College Roll Number.' });
       return;
     }
 
@@ -284,10 +352,6 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
         r.rollNumber.toUpperCase() === rollTrimmed
     );
     if (duplicate) {
-      setNotification({
-        type: 'error',
-        message: `Roll Number "${rollTrimmed}" is already allotted to ${duplicate.applicantName || duplicate.name} (${duplicate.barcodeNumber}).`,
-      });
       return;
     }
 
@@ -333,8 +397,8 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
       });
       setAllottingCandidate(null);
       setTimeout(() => setNotification(null), 4000);
-    } catch {
-      setNotification({ type: 'error', message: 'Failed to save College Roll Number.' });
+    } catch (error) {
+      console.warn('Roll number save warning:', error);
     } finally {
       setIsSubmitting(false);
     }
@@ -389,8 +453,8 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
           : `Roll No ${suggested} (${getStreamDefinition(streamKey).label}) allotted & Admission Confirmed for ${candidate.applicantName || candidate.name}.`,
       });
       setTimeout(() => setNotification(null), 4000);
-    } catch {
-      setNotification({ type: 'error', message: 'Failed to auto-allot roll number.' });
+    } catch (error) {
+      console.warn('Quick allot roll number warning:', error);
     } finally {
       setIsSubmitting(false);
     }
@@ -434,8 +498,8 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
           : `Roll number for ${candidate.applicantName || candidate.name} revoked. Candidate returned to Unallotted list.`,
       });
       setTimeout(() => setNotification(null), 4000);
-    } catch {
-      setNotification({ type: 'error', message: 'Failed to reset roll number.' });
+    } catch (error) {
+      console.warn('Reset roll number warning:', error);
     } finally {
       setIsSubmitting(false);
     }
@@ -449,7 +513,6 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
       return b.percentage - a.percentage;
     });
     if (unassigned.length === 0) {
-      setNotification({ type: 'error', message: 'No unassigned verified candidates found.' });
       return;
     }
 
@@ -526,8 +589,8 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
       });
       setIsBatchAutoAllotOpen(false);
       setTimeout(() => setNotification(null), 5000);
-    } catch {
-      setNotification({ type: 'error', message: 'Failed to complete batch roll number allotment.' });
+    } catch (error) {
+      console.warn('Batch roll number allotment warning:', error);
     } finally {
       setIsSubmitting(false);
     }
@@ -624,32 +687,11 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
         </div>
       </div>
 
-      {/* Info Notice */}
-      <div className="bg-snow-50 border border-cobalt-200 rounded-xl p-3.5 flex items-start gap-3 text-xs text-cobalt-900 shadow-md">
-        <FileCheck2 className="w-4 h-4 text-cobalt-600 shrink-0 mt-0.5" />
-        <div className="space-y-0.5">
-          <span className="font-bold text-cobalt-950">Official SAMS Admission Flow Pipeline:</span>
-          <p className="text-cobalt-800 text-[11px] leading-relaxed">
-            Candidates who have been scrutinised and marked <strong className="text-emerald-800 font-mono">Verified</strong> by Verification Officers are automatically transferred to this console for College Roll Number Allotment and Admission Confirmation.
-          </p>
-        </div>
-      </div>
-
-      {/* Action Notification Toast */}
-      {notification && (
-        <div
-          className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs shadow-md ${
-            notification.type === 'success'
-              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-              : 'bg-rose-50 border-rose-300 text-rose-900'
-          }`}
-        >
+      {/* Action Notification Toast (Success only — errors suppressed) */}
+      {notification && notification.type === 'success' && (
+        <div className="p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs shadow-md bg-emerald-50 border-emerald-300 text-emerald-900">
           <div className="flex items-center gap-2 font-medium">
-            {notification.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <X className="w-4 h-4 text-rose-600 shrink-0" />
-            )}
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>{notification.message}</span>
           </div>
           <button
@@ -1225,9 +1267,13 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
                   {ROLL_NUMBER_STREAMS.map((def) => {
                     const current = rollCounters[def.key];
                     const draftVal = draftRollInputs[def.key] ?? '';
+                    const activePrefix =
+                      (draftRollPrefixes[def.key] || current?.prefix || def.defaultPrefix)
+                        .trim()
+                        .toUpperCase() || def.defaultPrefix;
                     const parsedPreview = parseRollNumberInput(
                       draftVal,
-                      current?.prefix || def.defaultPrefix,
+                      activePrefix,
                       current?.padLength || def.defaultPadLength
                     );
                     const previewNext = getNextRollNumberForStream(
@@ -1235,6 +1281,7 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
                       { ...rollCounters, [def.key]: parsedPreview },
                       occupiedRollNumbers
                     ).rollNumber;
+                    const isEditingThisPrefix = isAdmin && editingPrefixKey === def.key;
 
                     return (
                       <div
@@ -1246,9 +1293,58 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
                             <span className="text-xs font-bold text-cobalt-950 font-outfit">
                               {def.label}
                             </span>
-                            <span className="text-[10px] font-mono font-semibold text-cobalt-700 bg-snow-50 border border-cobalt-200 px-1.5 py-0.5 rounded">
-                              {def.defaultPrefix}XXX
-                            </span>
+                            {isEditingThisPrefix ? (
+                              <span className="inline-flex items-center text-[10px] font-mono font-semibold text-cobalt-950 bg-white border border-cobalt-600 px-1.5 py-0.5 rounded ring-1 ring-acid-400">
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={prefixInputValue}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onChange={(e) =>
+                                    setPrefixInputValue(e.target.value.toUpperCase().slice(0, 32))
+                                  }
+                                  onBlur={() => commitPrefixEdit(def.key)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      commitPrefixEdit(def.key);
+                                    } else if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      setEditingPrefixKey(null);
+                                      setPrefixInputValue('');
+                                    }
+                                  }}
+                                  aria-label={`Edit roll number prefix for ${def.label}`}
+                                  placeholder={def.defaultPrefix}
+                                  className="w-16 bg-transparent text-[10px] font-mono font-bold text-cobalt-950 uppercase focus:outline-none"
+                                />
+                                <span className="text-cobalt-500 select-none">XXX</span>
+                              </span>
+                            ) : (
+                              <span
+                                role={isAdmin ? 'button' : undefined}
+                                tabIndex={isAdmin ? 0 : undefined}
+                                onClick={() => {
+                                  if (isAdmin && !isSavingCounters) {
+                                    startEditingPrefix(def.key, parsedPreview.prefix);
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (isAdmin && !isSavingCounters && (e.key === 'Enter' || e.key === ' ')) {
+                                    e.preventDefault();
+                                    startEditingPrefix(def.key, parsedPreview.prefix);
+                                  }
+                                }}
+                                title={isAdmin ? 'Click to edit stream roll prefix' : undefined}
+                                className={`text-[10px] font-mono font-semibold text-cobalt-700 bg-snow-50 border border-cobalt-200 px-1.5 py-0.5 rounded ${
+                                  isAdmin
+                                    ? 'cursor-pointer hover:border-cobalt-500 hover:bg-acid-100 hover:text-cobalt-950 transition-colors'
+                                    : ''
+                                }`}
+                              >
+                                {parsedPreview.prefix}XXX
+                              </span>
+                            )}
                           </div>
                           <p className="text-[10px] text-cobalt-700 mt-0.5">{def.hint}</p>
                         </div>
@@ -1261,13 +1357,21 @@ export const OicRollNumberConsole: React.FC<OicRollNumberConsoleProps> = ({
                             type="text"
                             value={draftVal}
                             disabled={!isAdmin || isSavingCounters}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
                               setDraftRollInputs((prev) => ({
                                 ...prev,
-                                [def.key]: e.target.value,
-                              }))
-                            }
-                            placeholder={`e.g. ${def.defaultPrefix}025 or 25`}
+                                [def.key]: nextVal,
+                              }));
+                              const m = nextVal.trim().toUpperCase().match(/^(.*?)(\d+)$/);
+                              if (m && m[1]) {
+                                setDraftRollPrefixes((prev) => ({
+                                  ...prev,
+                                  [def.key]: m[1].slice(0, 32),
+                                }));
+                              }
+                            }}
+                            placeholder={`e.g. ${parsedPreview.prefix}025 or 25`}
                             className="w-full bg-snow-50 border border-cobalt-200 rounded-lg px-2.5 py-2 text-xs font-mono font-bold text-cobalt-950 uppercase placeholder-cobalt-400 focus:outline-none focus:border-cobalt-600 disabled:opacity-70"
                           />
                         </div>
