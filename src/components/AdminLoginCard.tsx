@@ -12,13 +12,14 @@ import {
   ArrowRight,
   Sparkles,
 } from 'lucide-react';
-import { OfficerRole, verifyOfficerLogin } from '../utils/authCredentials';
+import { OfficerCredential, OfficerRole, verifyOfficerLogin } from '../utils/authCredentials';
 import { AdminSession } from './AdminLoginModal';
 
 interface AdminLoginCardProps {
   onLoginSuccess: (session: AdminSession) => void;
   onBackHome?: () => void;
   defaultRole?: OfficerRole;
+  officerCredentials?: OfficerCredential[];
 }
 
 const ADMISSION_ROLES: {
@@ -69,6 +70,7 @@ export const AdminLoginCard: React.FC<AdminLoginCardProps> = ({
   onLoginSuccess,
   onBackHome,
   defaultRole = 'Super Admin',
+  officerCredentials,
 }) => {
   const [selectedRole, setSelectedRole] = useState<OfficerRole>(defaultRole);
   const [adminId, setAdminId] = useState('');
@@ -91,7 +93,7 @@ export const AdminLoginCard: React.FC<AdminLoginCardProps> = ({
     setIsLoading(true);
 
     setTimeout(() => {
-      const matched = verifyOfficerLogin(adminId, password);
+      const matched = verifyOfficerLogin(adminId, password, officerCredentials);
       if (matched) {
         if (matched.role !== selectedRole) {
           const matchedMeta = ADMISSION_ROLES.find((r) => r.role === matched.role);

@@ -61,7 +61,13 @@ import { VerificationOfficerConsole } from './components/VerificationOfficerCons
 import { OicRollNumberConsole } from './components/OicRollNumberConsole';
 import { AdmissionMetrics } from './components/AdmissionMetrics';
 import { Footer } from './components/Footer';
-import { isVerifiedForRollAllotment } from './utils/authCredentials';
+import {
+  OfficerCredential,
+  getStoredOfficerCredentials,
+  saveOfficerCredentials,
+  sortOfficerCredentials,
+  isVerifiedForRollAllotment,
+} from './utils/authCredentials';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -164,6 +170,12 @@ export default function App() {
     }
     return getDefaultRollCounters();
   });
+
+  // Officer login credentials (synced across all users via Firestore officer_credentials + localStorage fallback)
+  const [officerCredentials, setOfficerCredentials] = useState<OfficerCredential[]>(() =>
+    getStoredOfficerCredentials()
+  );
+  const firestoreOfficerIdsRef = useRef<Set<string>>(new Set());
 
   // Auth observer
   useEffect(() => {
@@ -578,6 +590,40 @@ export default function App() {
     }
   }, []);
 
+  // Firestore sync for officer login credentials across all users (bounded to 100 entries)
+  useEffect(() => {
+    try {
+      const credsQuery = query(collection(db, 'officer_credentials'), limit(100));
+      const unsubscribe = onSnapshot(
+        credsQuery,
+        (snapshot) => {
+          const ids = new Set<string>();
+          const loaded: OfficerCredential[] = [];
+          snapshot.docs.forEach((d) => {
+            ids.add(d.id);
+            loaded.push({
+              ...(d.data() as OfficerCredential),
+              id: d.id,
+            });
+          });
+          firestoreOfficerIdsRef.current = ids;
+
+          if (loaded.length > 0) {
+            const sorted = sortOfficerCredentials(loaded);
+            setOfficerCredentials(sorted);
+            saveOfficerCredentials(sorted);
+          }
+        },
+        (error) => {
+          console.warn('Officer credentials listener notice:', error.message);
+        }
+      );
+      return () => unsubscribe();
+    } catch (err) {
+      console.warn('Failed to attach officer credentials listener:', err);
+    }
+  }, []);
+
   // Admin: Add or import records from Excel (deduplicated for Selection Rounds; keeps duplicates for Spot Reporting)
   const handleAddRecords = async (newRecords: MeritRecord[], replaceExisting = false) => {
     if (!newRecords || newRecords.length === 0) return;
@@ -809,6 +855,51 @@ export default function App() {
       });
     } catch (error) {
       console.warn('Firestore roll counters save warning:', error);
+    }
+  };
+
+  // Admin: Persist officer login credentials across all users via Firestore
+  const handleSaveOfficerCredentials = async (nextCredentials: OfficerCredential[]) => {
+    const nowIso = new Date().toISOString();
+    const sanitizedList: OfficerCredential[] = nextCredentials.map((cred, idx) => {
+      const safeId = (cred.id && /^[a-zA-Z0-9_\-]+$/.test(cred.id)
+        ? cred.id
+        : `officer_${idx + 1}_${Date.now().toString(36)}`
+      ).slice(0, 128);
+      return {
+        id: safeId,
+        loginId: (cred.loginId || '').trim().slice(0, 128),
+        password: (cred.password || '').trim().slice(0, 128),
+        officerName: (cred.officerName || '').trim().slice(0, 128),
+        desk: (cred.desk || '').trim().slice(0, 160),
+        role: cred.role,
+        active: Boolean(cred.active),
+        order: idx + 1,
+        updatedAt: cred.updatedAt || nowIso,
+      };
+    });
+
+    setOfficerCredentials(sanitizedList);
+    saveOfficerCredentials(sanitizedList);
+
+    try {
+      const batch = writeBatch(db);
+      const nextIds = new Set(sanitizedList.map((c) => c.id));
+
+      firestoreOfficerIdsRef.current.forEach((existingId) => {
+        if (!nextIds.has(existingId)) {
+          batch.delete(doc(db, 'officer_credentials', existingId));
+        }
+      });
+
+      sanitizedList.forEach((item) => {
+        batch.set(doc(db, 'officer_credentials', item.id), item);
+      });
+
+      await batch.commit();
+      firestoreOfficerIdsRef.current = nextIds;
+    } catch (error) {
+      console.warn('Firestore officer credentials sync warning:', error);
     }
   };
 
@@ -1402,6 +1493,7 @@ export default function App() {
                 onLoginSuccess={handleAdminLoginSuccess}
                 onBackHome={() => setActiveTab('home')}
                 defaultRole="Verifying Officer"
+                officerCredentials={officerCredentials}
               />
             </div>
           )
@@ -1440,6 +1532,7 @@ export default function App() {
                 onLoginSuccess={handleAdminLoginSuccess}
                 onBackHome={() => setActiveTab('home')}
                 defaultRole="OIC roll no"
+                officerCredentials={officerCredentials}
               />
             </div>
           )
@@ -1464,6 +1557,7 @@ export default function App() {
                 onLoginSuccess={handleAdminLoginSuccess}
                 onBackHome={() => setActiveTab('home')}
                 defaultRole="OIC reporting"
+                officerCredentials={officerCredentials}
               />
             </div>
           )
@@ -1499,6 +1593,7 @@ export default function App() {
                 onLoginSuccess={handleAdminLoginSuccess}
                 onBackHome={() => setActiveTab('home')}
                 defaultRole="OIC spot reporting"
+                officerCredentials={officerCredentials}
               />
             </div>
           )
@@ -1551,6 +1646,7 @@ export default function App() {
                     onLoginSuccess={handleAdminLoginSuccess}
                     onBackHome={() => setActiveTab('home')}
                     defaultRole="Super Admin"
+                    officerCredentials={officerCredentials}
                   />
                 )}
               </div>
@@ -1577,6 +1673,8 @@ export default function App() {
                 onAddNotice={handleAddNotice}
                 onDeleteNotice={handleDeleteNotice}
                 onTogglePinNotice={handleTogglePinNotice}
+                officerCredentials={officerCredentials}
+                onSaveOfficerCredentials={handleSaveOfficerCredentials}
               />
             )}
           </div>
@@ -1603,6 +1701,7 @@ export default function App() {
         isOpen={isAdminLoginOpen}
         onClose={() => setIsAdminLoginOpen(false)}
         onLoginSuccess={handleAdminLoginSuccess}
+        officerCredentials={officerCredentials}
       />
 
       {/* Admission Notices Viewer & Upload Modal */}

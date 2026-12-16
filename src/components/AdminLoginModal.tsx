@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, Shield, Lock, User, Eye, EyeOff, CheckCircle2, AlertCircle, Sparkles } from 'lucide-react';
 import { signInWithGoogle } from '../firebase';
 import {
+  OfficerCredential,
   OfficerRole,
   SUPER_ADMIN_CREDENTIAL,
   getStoredOfficerCredentials,
@@ -20,6 +21,7 @@ interface AdminLoginModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLoginSuccess: (session: AdminSession) => void;
+  officerCredentials?: OfficerCredential[];
 }
 
 export const DEFAULT_ADMIN_ID = SUPER_ADMIN_CREDENTIAL.loginId;
@@ -29,6 +31,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   isOpen,
   onClose,
   onLoginSuccess,
+  officerCredentials,
 }) => {
   const [adminId, setAdminId] = useState('');
   const [password, setPassword] = useState('');
@@ -39,7 +42,10 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
   if (!isOpen) return null;
 
-  const officerCreds = getStoredOfficerCredentials();
+  const allCreds = officerCredentials && officerCredentials.length > 0
+    ? officerCredentials
+    : getStoredOfficerCredentials();
+  const activeOfficerCreds = allCreds.filter((c) => c.active);
 
   const handleQuickSelect = (key: string) => {
     setSelectedQuickAccount(key);
@@ -49,7 +55,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       setAdminId(SUPER_ADMIN_CREDENTIAL.loginId);
       setPassword(SUPER_ADMIN_CREDENTIAL.password);
     } else {
-      const match = officerCreds.find((c) => c.id === key);
+      const match = activeOfficerCreds.find((c) => c.id === key);
       if (match) {
         setAdminId(match.loginId);
         setPassword(match.password);
@@ -63,7 +69,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     setIsLoading(true);
 
     setTimeout(() => {
-      const matched = verifyOfficerLogin(adminId, password);
+      const matched = verifyOfficerLogin(adminId, password, allCreds);
       if (matched) {
         const session: AdminSession = {
           adminId: matched.loginId,
@@ -137,187 +143,66 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
         {/* Content Body (Snow White) */}
         <div className="p-6 space-y-5">
-          {/* Quick Account Selector */}
-          <div className="bg-snow-200 border border-cobalt-200 rounded-xl p-3.5 space-y-2.5">
+          {/* Quick Account Selector (Synced Dynamically) */}
+          <div className="bg-snow-200 border border-cobalt-200 rounded-xl p-3.5 space-y-2.5 max-h-64 overflow-y-auto">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-[11px] font-bold text-cobalt-950 uppercase tracking-wider flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-cobalt-600" />
-                <span>Select Login Set (2 Verifying Officers + 6 OIC Sets)</span>
+                <span>Select Login Set ({activeOfficerCreds.length} Active Officer IDs)</span>
               </span>
               <span className="text-[10px] text-cobalt-950 bg-acid-400 px-2 py-0.5 rounded font-mono font-bold">
                 1-Click Auto-Fill
               </span>
             </div>
 
-            {/* Verifying Officer Section */}
-            <div className="space-y-1">
-              <span className="text-[10px] font-bold text-cobalt-700 uppercase tracking-wider block">
-                Verifying Officers (For Verification Console)
-              </span>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect('vo_desk_1')}
-                  className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
-                    selectedQuickAccount === 'vo_desk_1'
-                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
-                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
-                  }`}
-                >
-                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'vo_desk_1' ? 'text-cobalt-950' : 'text-snow-50'}`}>
-                    VO Set 1 (Science & Comm)
+            {(
+              [
+                { role: 'Verifying Officer' as OfficerRole, title: 'Verifying Officers (For Verification Console)' },
+                { role: 'OIC roll no' as OfficerRole, title: 'OIC Roll Number Desks' },
+                { role: 'OIC reporting' as OfficerRole, title: 'OIC Reporting Desks' },
+                { role: 'OIC spot reporting' as OfficerRole, title: 'OIC Spot Reporting Desks' },
+                { role: 'Super Admin' as OfficerRole, title: 'Additional Super Admin Accounts' },
+              ]
+            ).map((group) => {
+              const items = activeOfficerCreds.filter((c) => c.role === group.role);
+              if (items.length === 0) return null;
+              return (
+                <div key={group.role} className="space-y-1 pt-1 first:pt-0">
+                  <span className="text-[10px] font-bold text-cobalt-700 uppercase tracking-wider block">
+                    {group.title}
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    {items.map((cred) => {
+                      const isSelected = selectedQuickAccount === cred.id;
+                      return (
+                        <button
+                          key={cred.id}
+                          type="button"
+                          onClick={() => handleQuickSelect(cred.id)}
+                          className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
+                            isSelected
+                              ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
+                              : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
+                          }`}
+                        >
+                          <div className={`font-bold text-[11px] truncate ${isSelected ? 'text-cobalt-950' : 'text-snow-50'}`}>
+                            {cred.officerName}
+                          </div>
+                          <div className={`text-[10px] truncate ${isSelected ? 'text-cobalt-900' : 'text-cobalt-200'}`}>
+                            {cred.desk || cred.role}
+                          </div>
+                          <div className={`text-[10px] font-mono mt-0.5 truncate ${isSelected ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
+                            {cred.loginId.split('@')[0]} ({cred.password})
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'vo_desk_1' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
-                    vo.desk1 (Pass: Verify@2026A)
-                  </div>
-                </button>
+                </div>
+              );
+            })}
 
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect('vo_desk_2')}
-                  className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
-                    selectedQuickAccount === 'vo_desk_2'
-                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
-                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
-                  }`}
-                >
-                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'vo_desk_2' ? 'text-cobalt-950' : 'text-snow-50'}`}>
-                    VO Set 2 (Arts & Social)
-                  </div>
-                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'vo_desk_2' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
-                    vo.desk2 (Pass: Verify@2026B)
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            {/* OIC Roll Number Section */}
-            <div className="space-y-1 pt-1">
-              <span className="text-[10px] font-bold text-cobalt-700 uppercase tracking-wider block">
-                OIC Roll Number Desks
-              </span>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect('oic_roll_1')}
-                  className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
-                    selectedQuickAccount === 'oic_roll_1'
-                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
-                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
-                  }`}
-                >
-                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'oic_roll_1' ? 'text-cobalt-950' : 'text-snow-50'}`}>
-                    OIC Roll No 1 (Science)
-                  </div>
-                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_roll_1' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
-                    oic.rollno1 (RollNo@2026A)
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect('oic_roll_2')}
-                  className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
-                    selectedQuickAccount === 'oic_roll_2'
-                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
-                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
-                  }`}
-                >
-                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'oic_roll_2' ? 'text-cobalt-950' : 'text-snow-50'}`}>
-                    OIC Roll No 2 (Arts/Comm)
-                  </div>
-                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_roll_2' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
-                    oic.rollno2 (RollNo@2026B)
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            {/* OIC Reporting Section */}
-            <div className="space-y-1 pt-1">
-              <span className="text-[10px] font-bold text-cobalt-700 uppercase tracking-wider block">
-                OIC Reporting Desks
-              </span>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect('oic_rep_1')}
-                  className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
-                    selectedQuickAccount === 'oic_rep_1'
-                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
-                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
-                  }`}
-                >
-                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'oic_rep_1' ? 'text-cobalt-950' : 'text-snow-50'}`}>
-                    Set 1: OIC Reporting (Desk 1)
-                  </div>
-                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_rep_1' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
-                    oic.reporting1 (Report@2026A)
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect('oic_rep_2')}
-                  className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
-                    selectedQuickAccount === 'oic_rep_2'
-                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
-                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
-                  }`}
-                >
-                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'oic_rep_2' ? 'text-cobalt-950' : 'text-snow-50'}`}>
-                    Set 2: OIC Reporting (Desk 2)
-                  </div>
-                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_rep_2' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
-                    oic.reporting2 (Report@2026B)
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            {/* OIC Spot Reporting Section */}
-            <div className="space-y-1 pt-1">
-              <span className="text-[10px] font-bold text-cobalt-700 uppercase tracking-wider block">
-                OIC Spot Reporting Desks
-              </span>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect('oic_spot_1')}
-                  className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
-                    selectedQuickAccount === 'oic_spot_1'
-                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
-                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
-                  }`}
-                >
-                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'oic_spot_1' ? 'text-cobalt-950' : 'text-snow-50'}`}>
-                    OIC Spot 1 (Sci &amp; Comm)
-                  </div>
-                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_spot_1' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
-                    oic.spot1 (Pass: Spot@2026A)
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleQuickSelect('oic_spot_2')}
-                  className={`p-2 rounded-lg text-left border transition-all cursor-pointer ${
-                    selectedQuickAccount === 'oic_spot_2'
-                      ? 'bg-gradient-to-r from-acid-400 to-acid-500 border-acid-600 text-cobalt-950 shadow-sm'
-                      : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50'
-                  }`}
-                >
-                  <div className={`font-bold text-[11px] ${selectedQuickAccount === 'oic_spot_2' ? 'text-cobalt-950' : 'text-snow-50'}`}>
-                    OIC Spot 2 (Arts &amp; SF)
-                  </div>
-                  <div className={`text-[10px] font-mono mt-0.5 truncate ${selectedQuickAccount === 'oic_spot_2' ? 'text-cobalt-900 font-semibold' : 'text-cobalt-100'}`}>
-                    oic.spot2 (Pass: Spot@2026B)
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            {/* Super Admin option */}
+            {/* Built-in Super Admin option */}
             <div className="pt-2 flex items-center justify-between text-xs border-t border-cobalt-200">
               <button
                 type="button"
@@ -328,7 +213,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                     : 'bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-cobalt-700 hover:to-cobalt-600 border-cobalt-800 text-snow-50 font-semibold'
                 }`}
               >
-                Super Admin Account (admin / Panchayat@2026)
+                Super Admin Account (admin / {SUPER_ADMIN_CREDENTIAL.password})
               </button>
             </div>
           </div>

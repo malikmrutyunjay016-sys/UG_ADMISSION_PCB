@@ -46,6 +46,7 @@ import { AdminSession } from './AdminLoginModal';
 import {
   OfficerCredential,
   OfficerRole,
+  createOfficerCredentialId,
   getStoredOfficerCredentials,
   saveOfficerCredentials,
   resetOfficerCredentialsToDefault,
@@ -78,6 +79,8 @@ interface AdminPortalProps {
   ) => Promise<void>;
   onDeleteNotice?: (id: string) => Promise<void>;
   onTogglePinNotice?: (notice: AdmissionNotice) => Promise<void>;
+  officerCredentials?: OfficerCredential[];
+  onSaveOfficerCredentials?: (credentials: OfficerCredential[]) => Promise<void>;
 }
 
 export const AdminPortal: React.FC<AdminPortalProps> = ({
@@ -103,6 +106,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onAddNotice,
   onDeleteNotice,
   onTogglePinNotice,
+  officerCredentials: propOfficerCredentials,
+  onSaveOfficerCredentials,
 }) => {
   const [activeAdminTab, setActiveAdminTab] = useState<'merit' | 'officers' | 'notices'>('merit');
 
@@ -145,8 +150,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   const [adminSearch, setAdminSearch] = useState('');
 
-  const [officerCredentials, setOfficerCredentials] = useState<OfficerCredential[]>(() => getStoredOfficerCredentials());
+  const [localOfficerCredentials, setLocalOfficerCredentials] = useState<OfficerCredential[]>(() =>
+    getStoredOfficerCredentials()
+  );
+  const officerCredentials = propOfficerCredentials ?? localOfficerCredentials;
+  const [officerModalMode, setOfficerModalMode] = useState<'add' | 'edit' | null>(null);
   const [editingOfficer, setEditingOfficer] = useState<OfficerCredential | null>(null);
+  const [officerFormError, setOfficerFormError] = useState<string | null>(null);
+  const [isSavingOfficer, setIsSavingOfficer] = useState(false);
+  const [confirmDeleteOfficerId, setConfirmDeleteOfficerId] = useState<string | null>(null);
+  const [confirmResetOfficers, setConfirmResetOfficers] = useState(false);
   const [visiblePasswordIds, setVisiblePasswordIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [officerSuccessMessage, setOfficerSuccessMessage] = useState<string | null>(null);
@@ -472,8 +485,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
+  const persistOfficerCredentials = async (nextList: OfficerCredential[]) => {
+    setLocalOfficerCredentials(nextList);
+    saveOfficerCredentials(nextList);
+    if (onSaveOfficerCredentials) {
+      await onSaveOfficerCredentials(nextList);
+    }
+  };
+
+  const handleOpenAddOfficer = () => {
+    setOfficerModalMode('add');
+    setEditingOfficer(null);
+    setOfficerFormError(null);
+    setFormOfficerName('');
+    setFormLoginId('');
+    setFormPassword('');
+    setFormDesk('');
+    setFormRole('OIC reporting');
+  };
+
   const handleOpenEditOfficer = (officer: OfficerCredential) => {
+    setOfficerModalMode('edit');
     setEditingOfficer(officer);
+    setOfficerFormError(null);
     setFormOfficerName(officer.officerName);
     setFormLoginId(officer.loginId);
     setFormPassword(officer.password);
@@ -481,50 +515,132 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     setFormRole(officer.role);
   };
 
-  const handleSaveEditedOfficer = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingOfficer) return;
-
-    const updatedList = officerCredentials.map((item) => {
-      if (item.id === editingOfficer.id) {
-        return {
-          ...item,
-          officerName: formOfficerName.trim(),
-          loginId: formLoginId.trim(),
-          password: formPassword.trim(),
-          desk: formDesk.trim(),
-          role: formRole,
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      return item;
-    });
-
-    setOfficerCredentials(updatedList);
-    saveOfficerCredentials(updatedList);
+  const handleCloseOfficerModal = () => {
+    if (isSavingOfficer) return;
+    setOfficerModalMode(null);
     setEditingOfficer(null);
-    setOfficerSuccessMessage(`Updated credentials for "${formOfficerName}" (${formRole}) successfully!`);
-    setTimeout(() => setOfficerSuccessMessage(null), 3500);
+    setOfficerFormError(null);
   };
 
-  const handleToggleOfficerActive = (id: string) => {
+  const handleSaveOfficerSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!officerModalMode) return;
+
+    const cleanName = formOfficerName.trim();
+    const cleanLoginId = formLoginId.trim();
+    const cleanPassword = formPassword.trim();
+    const cleanDesk = formDesk.trim() || `${formRole} Desk`;
+
+    if (!cleanName || !cleanLoginId || !cleanPassword) {
+      setOfficerFormError('Officer Name, Staff Login ID, and Security Password are required.');
+      return;
+    }
+
+    const normalizedLogin = cleanLoginId.toLowerCase();
+    const normalizedShort = normalizedLogin.split('@')[0];
+
+    const duplicate = officerCredentials.find((item) => {
+      if (officerModalMode === 'edit' && editingOfficer && item.id === editingOfficer.id) {
+        return false;
+      }
+      const itemLogin = item.loginId.trim().toLowerCase();
+      const itemShort = itemLogin.split('@')[0];
+      return itemLogin === normalizedLogin || itemShort === normalizedShort;
+    });
+
+    if (
+      duplicate ||
+      normalizedLogin === SUPER_ADMIN_CREDENTIAL.loginId.toLowerCase() ||
+      normalizedShort === 'admin' ||
+      normalizedShort === 'pcb_admin'
+    ) {
+      setOfficerFormError(
+        `Login ID "${cleanLoginId}" (or username "${normalizedShort}") already exists. Please use a unique ID.`
+      );
+      return;
+    }
+
+    setIsSavingOfficer(true);
+    setOfficerFormError(null);
+    const nowIso = new Date().toISOString();
+
+    try {
+      let nextList: OfficerCredential[];
+      if (officerModalMode === 'edit' && editingOfficer) {
+        nextList = officerCredentials.map((item) =>
+          item.id === editingOfficer.id
+            ? {
+                ...item,
+                officerName: cleanName,
+                loginId: cleanLoginId,
+                password: cleanPassword,
+                desk: cleanDesk,
+                role: formRole,
+                updatedAt: nowIso,
+              }
+            : item
+        );
+      } else {
+        const existingIds = new Set(officerCredentials.map((c) => c.id));
+        const newId = createOfficerCredentialId(cleanLoginId, existingIds);
+        const newCred: OfficerCredential = {
+          id: newId,
+          officerName: cleanName,
+          loginId: cleanLoginId,
+          password: cleanPassword,
+          desk: cleanDesk,
+          role: formRole,
+          active: true,
+          order: officerCredentials.length + 1,
+          updatedAt: nowIso,
+        };
+        nextList = [...officerCredentials, newCred];
+      }
+
+      await persistOfficerCredentials(nextList);
+      setOfficerModalMode(null);
+      setEditingOfficer(null);
+      setOfficerSuccessMessage(
+        officerModalMode === 'add'
+          ? `Added new ID "${cleanLoginId}" for ${cleanName} (${formRole}) and synced across all users!`
+          : `Updated credentials for "${cleanName}" (${formRole}) and synced across all users!`
+      );
+      setTimeout(() => setOfficerSuccessMessage(null), 4000);
+    } finally {
+      setIsSavingOfficer(false);
+    }
+  };
+
+  const handleToggleOfficerActive = async (id: string) => {
     const updatedList = officerCredentials.map((item) => {
       if (item.id === id) {
         return { ...item, active: !item.active, updatedAt: new Date().toISOString() };
       }
       return item;
     });
-    setOfficerCredentials(updatedList);
-    saveOfficerCredentials(updatedList);
+    await persistOfficerCredentials(updatedList);
   };
 
-  const handleResetToDefaultOfficerSets = () => {
-    if (window.confirm('Reset all OIC credentials sets back to official defaults?')) {
-      const defaults = resetOfficerCredentialsToDefault();
-      setOfficerCredentials(defaults);
-      setOfficerSuccessMessage('Reset all OIC and verification sets to default credentials.');
+  const handleDeleteOfficer = async (id: string) => {
+    if (officerCredentials.length <= 1) return;
+    const target = officerCredentials.find((c) => c.id === id);
+    const nextList = officerCredentials
+      .filter((c) => c.id !== id)
+      .map((item, idx) => ({ ...item, order: idx + 1 }));
+    setConfirmDeleteOfficerId(null);
+    await persistOfficerCredentials(nextList);
+    if (target) {
+      setOfficerSuccessMessage(`Removed ID "${target.loginId}" and synced across all users.`);
       setTimeout(() => setOfficerSuccessMessage(null), 3500);
     }
+  };
+
+  const handleResetToDefaultOfficerSets = async () => {
+    setConfirmResetOfficers(false);
+    const defaults = resetOfficerCredentialsToDefault();
+    await persistOfficerCredentials(defaults);
+    setOfficerSuccessMessage('Reset all officer login sets to official defaults and synced across all users.');
+    setTimeout(() => setOfficerSuccessMessage(null), 3500);
   };
 
   const handleCopyCredentials = (text: string, id: string) => {
@@ -769,21 +885,51 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
-                    onClick={handleResetToDefaultOfficerSets}
-                    className="px-3.5 py-2 text-xs text-snow-50 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 rounded-lg font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    onClick={handleOpenAddOfficer}
+                    className="px-3.5 py-2 text-xs text-cobalt-950 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 rounded-lg font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shadow-xs"
                   >
-                    <RefreshCw className="w-3.5 h-3.5 text-acid-400" />
-                    <span>Reset Sets to Default</span>
+                    <Plus className="w-3.5 h-3.5 text-cobalt-950" />
+                    <span>Add Officer ID</span>
                   </button>
+
+                  {!confirmResetOfficers ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetOfficers(true)}
+                      className="px-3.5 py-2 text-xs text-snow-50 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 rounded-lg font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-acid-400" />
+                      <span>Reset Sets to Default</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-300 rounded-lg px-2.5 py-1">
+                      <span className="text-[11px] font-semibold text-rose-900">Reset all to defaults?</span>
+                      <button
+                        type="button"
+                        onClick={handleResetToDefaultOfficerSets}
+                        className="px-2 py-1 text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-snow-50 rounded cursor-pointer"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetOfficers(false)}
+                        className="px-2 py-1 text-[11px] font-semibold bg-snow-50 hover:bg-snow-200 text-cobalt-900 border border-cobalt-200 rounded cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {officerCredentials.map((officer, index) => {
                   const isVisible = visiblePasswordIds[officer.id];
+                  const isConfirmingDelete = confirmDeleteOfficerId === officer.id;
 
                   return (
                     <div
@@ -803,15 +949,47 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           <div className="text-[11px] text-cobalt-700 mt-0.5">{officer.desk}</div>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditOfficer(officer)}
-                          className="px-2.5 py-1.5 text-cobalt-950 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 rounded-lg transition-colors cursor-pointer text-xs font-bold flex items-center gap-1 shrink-0 shadow-xs"
-                          title="Edit this OIC login ID and password"
-                        >
-                          <Edit3 className="w-3.5 h-3.5 text-cobalt-950" />
-                          <span>Edit</span>
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditOfficer(officer)}
+                            className="px-2.5 py-1.5 text-cobalt-950 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 rounded-lg transition-colors cursor-pointer text-xs font-bold flex items-center gap-1 shadow-xs"
+                            title="Edit this officer login ID and password"
+                          >
+                            <Edit3 className="w-3.5 h-3.5 text-cobalt-950" />
+                            <span>Edit</span>
+                          </button>
+
+                          {officerCredentials.length > 1 && (
+                            isConfirmingDelete ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteOfficer(officer.id)}
+                                  className="px-2 py-1.5 bg-rose-600 hover:bg-rose-700 text-snow-50 rounded-lg text-[11px] font-bold cursor-pointer"
+                                >
+                                  Remove
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteOfficerId(null)}
+                                  className="px-2 py-1.5 bg-snow-50 hover:bg-snow-100 text-cobalt-900 border border-cobalt-200 rounded-lg text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteOfficerId(officer.id)}
+                                className="p-1.5 rounded-lg bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-rose-600 hover:to-rose-700 text-snow-50 transition-colors cursor-pointer"
+                                title="Delete this officer login ID"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-snow-50" />
+                              </button>
+                            )
+                          )}
+                        </div>
                       </div>
 
                       <div className="bg-snow-50 border border-cobalt-200 rounded-lg p-3 space-y-2 text-xs font-mono">
@@ -866,7 +1044,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                       <div className="flex items-center justify-between text-[11px] text-cobalt-800 pt-1 border-t border-cobalt-200">
                         <span>
-                          {officer.role === 'OIC spot reporting'
+                          {officer.role === 'Super Admin'
+                            ? 'Powers: Central Admin Console & Officer Keystore'
+                            : officer.role === 'OIC spot reporting'
                             ? 'Powers: Spot reporting & waiting-rank verification'
                             : officer.role === 'OIC reporting'
                             ? 'Powers: Physical reporting & daily token desk'
@@ -2013,26 +2193,35 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           )}
         </div>
 
-        {/* Edit Officer Modal Dialog */}
-        {editingOfficer && (
+        {/* Add / Edit Officer Modal Dialog */}
+        {officerModalMode && (
           <div className="fixed inset-0 z-60 bg-cobalt-950/65 backdrop-blur-sm flex items-center justify-center p-4">
             <div className="bg-snow-50 border border-cobalt-200 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl">
               <div className="p-4 border-b border-cobalt-500/30 flex items-center justify-between bg-gradient-to-r from-cobalt-800 via-cobalt-700 to-cobalt-600 text-snow-50">
                 <div className="flex items-center gap-2">
                   <KeyRound className="w-4 h-4 text-acid-400" />
                   <h3 className="text-sm font-bold text-snow-50 font-outfit">
-                    Edit OIC Login Credentials
+                    {officerModalMode === 'add' ? 'Add New Officer Login ID' : 'Edit Officer Login Credentials'}
                   </h3>
                 </div>
                 <button
-                  onClick={() => setEditingOfficer(null)}
-                  className="p-1.5 bg-cobalt-900/70 hover:bg-acid-400 hover:text-cobalt-950 text-snow-50 rounded-lg cursor-pointer transition-colors"
+                  type="button"
+                  onClick={handleCloseOfficerModal}
+                  disabled={isSavingOfficer}
+                  className="p-1.5 bg-cobalt-900/70 hover:bg-acid-400 hover:text-cobalt-950 text-snow-50 rounded-lg cursor-pointer transition-colors disabled:opacity-50"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <form onSubmit={handleSaveEditedOfficer} className="p-5 space-y-3.5 text-xs">
+              <form onSubmit={handleSaveOfficerSubmit} className="p-5 space-y-3.5 text-xs">
+                {officerFormError && (
+                  <div className="p-2.5 bg-rose-50 border border-rose-300 rounded-lg text-[11px] text-rose-900 font-medium flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>{officerFormError}</span>
+                  </div>
+                )}
+
                 <div>
                   <label className="text-[11px] font-bold text-cobalt-900 block mb-1">
                     Officer Role Assignment *
@@ -2073,11 +2262,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     required
                     value={formLoginId}
                     onChange={(e) => setFormLoginId(e.target.value)}
-                    placeholder="oic.reporting1@panchayatcollege.ac.in"
+                    placeholder="e.g. oic.reporting3@panchayatcollege.ac.in"
                     className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 font-mono focus:outline-none focus:border-cobalt-600"
                   />
                   <span className="text-[10px] text-cobalt-700 mt-0.5 block">
-                    Officer can login using this full email or short username ({formLoginId.split('@')[0]})
+                    Officer can login using this full ID or short username ({formLoginId.trim() ? formLoginId.trim().split('@')[0] : 'username'})
                   </span>
                 </div>
 
@@ -2103,7 +2292,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     type="text"
                     value={formDesk}
                     onChange={(e) => setFormDesk(e.target.value)}
-                    placeholder="e.g. OIC Reporting Desk-1 (Science Block)"
+                    placeholder="e.g. OIC Reporting Desk-3 (Science Block)"
                     className="w-full bg-snow-200 border border-cobalt-200 rounded-lg px-3 py-2 text-cobalt-950 focus:outline-none focus:border-cobalt-600"
                   />
                 </div>
@@ -2111,17 +2300,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 <div className="flex justify-end gap-2 pt-2 border-t border-cobalt-200">
                   <button
                     type="button"
-                    onClick={() => setEditingOfficer(null)}
-                    className="px-4 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 rounded-lg font-semibold cursor-pointer"
+                    onClick={handleCloseOfficerModal}
+                    disabled={isSavingOfficer}
+                    className="px-4 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 rounded-lg font-semibold cursor-pointer disabled:opacity-50"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    disabled={isSavingOfficer}
+                    className="px-4 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-50"
                   >
                     <Save className="w-3.5 h-3.5 text-cobalt-950" />
-                    <span>Save Credentials</span>
+                    <span>
+                      {isSavingOfficer
+                        ? 'Syncing...'
+                        : officerModalMode === 'add'
+                        ? 'Add Officer ID'
+                        : 'Save Credentials'}
+                    </span>
                   </button>
                 </div>
               </form>

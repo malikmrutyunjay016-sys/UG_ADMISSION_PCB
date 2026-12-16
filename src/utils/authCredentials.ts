@@ -13,6 +13,7 @@ export interface OfficerCredential {
   desk: string;
   role: OfficerRole;
   active: boolean;
+  order?: number;
   updatedAt: string;
 }
 
@@ -26,6 +27,7 @@ export const INITIAL_OFFICER_CREDENTIALS: OfficerCredential[] = [
     desk: 'Verification Desk-1 (Science & Commerce)',
     role: 'Verifying Officer',
     active: true,
+    order: 1,
     updatedAt: new Date().toISOString(),
   },
   // Set 2: Verifying Officer (Desk 2 - Arts & Social Sciences)
@@ -37,6 +39,7 @@ export const INITIAL_OFFICER_CREDENTIALS: OfficerCredential[] = [
     desk: 'Verification Desk-2 (Arts & Social Sciences)',
     role: 'Verifying Officer',
     active: true,
+    order: 2,
     updatedAt: new Date().toISOString(),
   },
   // Set 3: OIC Reporting (Desk 1 - Science & Commerce)
@@ -48,6 +51,7 @@ export const INITIAL_OFFICER_CREDENTIALS: OfficerCredential[] = [
     desk: 'OIC Reporting Desk-1 (Science & Commerce)',
     role: 'OIC reporting',
     active: true,
+    order: 3,
     updatedAt: new Date().toISOString(),
   },
   // Set 4: OIC Reporting (Desk 2 - Arts & Humanities)
@@ -59,6 +63,7 @@ export const INITIAL_OFFICER_CREDENTIALS: OfficerCredential[] = [
     desk: 'OIC Reporting Desk-2 (Arts & Humanities)',
     role: 'OIC reporting',
     active: true,
+    order: 4,
     updatedAt: new Date().toISOString(),
   },
   // Set 5: OIC Spot Reporting (Desk 1 - Science & Commerce)
@@ -70,6 +75,7 @@ export const INITIAL_OFFICER_CREDENTIALS: OfficerCredential[] = [
     desk: 'OIC Spot Reporting Desk-1 (Science & Commerce)',
     role: 'OIC spot reporting',
     active: true,
+    order: 5,
     updatedAt: new Date().toISOString(),
   },
   // Set 6: OIC Spot Reporting (Desk 2 - Arts & Self-Financing)
@@ -81,6 +87,7 @@ export const INITIAL_OFFICER_CREDENTIALS: OfficerCredential[] = [
     desk: 'OIC Spot Reporting Desk-2 (Arts & Self-Financing)',
     role: 'OIC spot reporting',
     active: true,
+    order: 6,
     updatedAt: new Date().toISOString(),
   },
   // Set 7: OIC Roll No (Desk 1 - Science Allotment)
@@ -92,6 +99,7 @@ export const INITIAL_OFFICER_CREDENTIALS: OfficerCredential[] = [
     desk: 'OIC Roll No Allotment Desk-1 (UG Science)',
     role: 'OIC roll no',
     active: true,
+    order: 7,
     updatedAt: new Date().toISOString(),
   },
   // Set 8: OIC Roll No (Desk 2 - Arts & Commerce Allotment)
@@ -103,6 +111,7 @@ export const INITIAL_OFFICER_CREDENTIALS: OfficerCredential[] = [
     desk: 'OIC Roll No Allotment Desk-2 (UG Arts & Commerce)',
     role: 'OIC roll no',
     active: true,
+    order: 8,
     updatedAt: new Date().toISOString(),
   },
 ];
@@ -120,23 +129,37 @@ export const SUPER_ADMIN_CREDENTIAL: OfficerCredential = {
 
 const STORAGE_KEY = 'pcb_officer_credentials_v2';
 
+export function sortOfficerCredentials(list: OfficerCredential[]): OfficerCredential[] {
+  return [...list].sort((a, b) => {
+    const orderDiff = (a.order ?? 9999) - (b.order ?? 9999);
+    if (orderDiff !== 0) return orderDiff;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function createOfficerCredentialId(loginId: string, existingIds: Set<string>): string {
+  const shortPart = (loginId.split('@')[0] || 'officer')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40) || 'officer';
+  const base = `officer_${shortPart}_${Date.now().toString(36)}`;
+  let candidate = base.slice(0, 120);
+  let counter = 1;
+  while (existingIds.has(candidate)) {
+    candidate = `${base}_${counter}`.slice(0, 120);
+    counter += 1;
+  }
+  return candidate;
+}
+
 export function getStoredOfficerCredentials(): OfficerCredential[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        // Ensure VO, OIC Roll No, and OIC Spot Reporting credentials exist even if old cache had only older roles
-        const hasVO = parsed.some((c: OfficerCredential) => c.role === 'Verifying Officer');
-        const hasRollNo = parsed.some((c: OfficerCredential) => c.role === 'OIC roll no');
-        const hasSpotReporting = parsed.some((c: OfficerCredential) => c.role === 'OIC spot reporting');
-        if (!hasVO || !hasRollNo || !hasSpotReporting) {
-          const missing = INITIAL_OFFICER_CREDENTIALS.filter(c => !parsed.some((p: OfficerCredential) => p.id === c.id));
-          const merged = [...parsed, ...missing];
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-          return merged;
-        }
-        return parsed;
+        return sortOfficerCredentials(parsed);
       }
     }
   } catch (e) {
@@ -154,35 +177,39 @@ export function saveOfficerCredentials(credentials: OfficerCredential[]): void {
 }
 
 export function resetOfficerCredentialsToDefault(): OfficerCredential[] {
+  const fresh = INITIAL_OFFICER_CREDENTIALS.map((c, idx) => ({
+    ...c,
+    order: idx + 1,
+    updatedAt: new Date().toISOString(),
+  }));
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
   } catch (e) {
     // ignore
   }
-  return INITIAL_OFFICER_CREDENTIALS;
+  return fresh;
 }
 
-export function verifyOfficerLogin(loginId: string, passwordInput: string): OfficerCredential | null {
+export function verifyOfficerLogin(
+  loginId: string,
+  passwordInput: string,
+  credentialsList?: OfficerCredential[]
+): OfficerCredential | null {
   const cleanId = loginId.trim().toLowerCase();
   const cleanPass = passwordInput.trim();
+  if (!cleanId || !cleanPass) return null;
 
-  // 1. Check Super Admin
-  if (
-    (cleanId === SUPER_ADMIN_CREDENTIAL.loginId.toLowerCase() ||
-      cleanId === 'admin' ||
-      cleanId === 'pcb_admin') &&
-    cleanPass === SUPER_ADMIN_CREDENTIAL.password
-  ) {
-    return SUPER_ADMIN_CREDENTIAL;
-  }
+  // 1. Check live synced / stored officer accounts (supports edited, added OIC, VO & Super Admin IDs)
+  const list =
+    credentialsList && credentialsList.length > 0
+      ? credentialsList
+      : getStoredOfficerCredentials();
 
-  // 2. Check Officer Accounts (OIC Roll No, OIC Reporting & Verifying Officers)
-  const list = getStoredOfficerCredentials();
   for (const cred of list) {
     if (!cred.active) continue;
-    const credId = cred.loginId.toLowerCase();
-    const shortUsername = cred.loginId.split('@')[0].toLowerCase();
-    
+    const credId = cred.loginId.trim().toLowerCase();
+    const shortUsername = credId.split('@')[0].toLowerCase();
+
     // Quick aliases: e.g. "vo1" for vo.desk1, "roll1" for oic.rollno1, "rep1" for oic.reporting1, "spot1" for oic.spot1
     const alias1 =
       cred.id === 'vo_desk_1'
@@ -218,14 +245,24 @@ export function verifyOfficerLogin(loginId: string, passwordInput: string): Offi
         : '';
 
     if (
-      (cleanId === credId || 
-       cleanId === shortUsername || 
-       (alias1 && cleanId === alias1) ||
-       (aliasDesk && cleanId === aliasDesk)) && 
+      (cleanId === credId ||
+        cleanId === shortUsername ||
+        (alias1 && cleanId === alias1) ||
+        (aliasDesk && cleanId === aliasDesk)) &&
       cleanPass === cred.password
     ) {
       return cred;
     }
+  }
+
+  // 2. Fallback check for built-in Super Admin account
+  if (
+    (cleanId === SUPER_ADMIN_CREDENTIAL.loginId.toLowerCase() ||
+      cleanId === 'admin' ||
+      cleanId === 'pcb_admin') &&
+    cleanPass === SUPER_ADMIN_CREDENTIAL.password
+  ) {
+    return SUPER_ADMIN_CREDENTIAL;
   }
 
   return null;

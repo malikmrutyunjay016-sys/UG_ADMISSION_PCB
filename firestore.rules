@@ -109,6 +109,23 @@ service cloud.firestore {
         && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128));
     }
 
+    function isValidOfficerCredential(data) {
+      return data.keys().hasAll(['id', 'loginId', 'password', 'officerName', 'desk', 'role', 'active', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'loginId', 'password', 'officerName', 'desk',
+          'role', 'active', 'order', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.loginId is string && data.loginId.size() > 0 && data.loginId.size() <= 128
+        && data.password is string && data.password.size() > 0 && data.password.size() <= 128
+        && data.officerName is string && data.officerName.size() > 0 && data.officerName.size() <= 128
+        && data.desk is string && data.desk.size() <= 160
+        && data.role is string && data.role in ['Super Admin', 'OIC reporting', 'OIC spot reporting', 'OIC roll no', 'Verifying Officer']
+        && data.active is bool
+        && (!('order' in data) || (data.order is number && data.order >= 0 && data.order <= 9999))
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
     // Admins registry
     match /admins/{adminId} {
       allow read: if isAdmin();
@@ -151,6 +168,14 @@ service cloud.firestore {
       allow list: if true;
       allow create, update: if isValidId(vacancyId) && isValidSpotVacancy(incoming());
       allow delete: if isValidId(vacancyId);
+    }
+
+    // Officer login credentials managed by Admin and synced across all users
+    match /officer_credentials/{credentialId} {
+      allow get: if isValidId(credentialId);
+      allow list: if true;
+      allow create, update: if isValidId(credentialId) && isValidOfficerCredential(incoming());
+      allow delete: if isValidId(credentialId);
     }
 
     // Student Applications & Document Uploads

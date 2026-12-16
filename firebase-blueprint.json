@@ -112,6 +112,23 @@
         "updatedBy": { "type": "string", "maxLength": 128, "description": "Admin name who updated the vacancy" }
       },
       "required": ["id", "stream", "subject", "totalSeats", "admittedSeats", "vacantSeats", "cutoffPercentage", "updatedAt"]
+    },
+    "officerCredential": {
+      "title": "OfficerCredential",
+      "description": "Admin-managed OIC, Verifying Officer, and Super Admin login credentials synced across all users",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Unique credential document identifier" },
+        "loginId": { "type": "string", "maxLength": 128, "description": "Officer login ID or email" },
+        "password": { "type": "string", "maxLength": 128, "description": "Officer security password" },
+        "officerName": { "type": "string", "maxLength": 128, "description": "Officer display name" },
+        "desk": { "type": "string", "maxLength": 160, "description": "Desk or counter designation" },
+        "role": { "type": "string", "enum": ["Super Admin", "OIC reporting", "OIC spot reporting", "OIC roll no", "Verifying Officer"], "maxLength": 32, "description": "Assigned admission officer role" },
+        "active": { "type": "boolean", "description": "Whether this login ID is active" },
+        "order": { "type": "number", "description": "Display ordering index" },
+        "updatedAt": { "type": "string", "maxLength": 64, "description": "Last update timestamp ISO string" }
+      },
+      "required": ["id", "loginId", "password", "officerName", "desk", "role", "active", "updatedAt"]
     }
   },
   "firestore": {
@@ -142,6 +159,10 @@
     "/spot_admission_vacancies/{vacancyId}": {
       "schema": { "$ref": "#/entities/spotVacancy" },
       "description": "Subject-wise seat vacancy overrides managed by Admin exclusively for the Spot Admission section"
+    },
+    "/officer_credentials/{credentialId}": {
+      "schema": { "$ref": "#/entities/officerCredential" },
+      "description": "Admin-managed officer login credentials synced in real time across all users"
     }
   }
 }
