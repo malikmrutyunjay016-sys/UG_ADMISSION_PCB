@@ -30,7 +30,6 @@ import {
   LogOut,
   Eye,
   EyeOff,
-  UserCheck,
   Save,
   Check,
   Copy,
@@ -43,7 +42,7 @@ import {
 } from 'lucide-react';
 import { AdmissionNotice, NoticeCategory } from '../types/admission';
 
-import { AdminSession, DEFAULT_ADMIN_ID } from './AdminLoginModal';
+import { AdminSession } from './AdminLoginModal';
 import {
   OfficerCredential,
   OfficerRole,
@@ -85,10 +84,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   isOpen,
   onClose,
   currentUser,
-  isAdmin,
+  isAdmin: _isAdmin,
   adminSession,
   onAdminLogout,
-  onOpenLoginModal,
+  onOpenLoginModal: _onOpenLoginModal,
   onOpenOicReporting,
   onOpenOicSpotReporting,
   onOpenSelectionRounds,
@@ -615,14 +614,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <span className="text-xs font-mono text-cobalt-100 hidden sm:inline">
             Panchayat College Central Administration
           </span>
-          {onOpenOicReporting && (
-            <button
-              onClick={onOpenOicReporting}
-              className="text-xs text-cobalt-950 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition-all cursor-pointer font-bold whitespace-nowrap shrink-0 shadow-sm"
-            >
-              <span>Go to OIC Reporting Console</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -647,15 +638,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {onOpenOicReporting && (
-              <button
-                onClick={onOpenOicReporting}
-                className="px-3.5 py-2 rounded-lg text-xs font-bold bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-cobalt-950" />
-                <span>OIC Reporting</span>
-              </button>
-            )}
             {onAdminLogout && (
               <button
                 onClick={onAdminLogout}
@@ -670,67 +652,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
         {/* Content Body */}
         <div className="p-4 sm:p-6 space-y-6">
-          {/* Admin Auth Status Banner */}
-          {isAdmin ? (
-            <div className="bg-snow-200 border border-cobalt-200 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-cobalt-700 to-cobalt-600 flex items-center justify-center text-acid-400 shrink-0">
-                  <UserCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs font-bold text-cobalt-950 font-outfit">
-                      {adminSession?.name || 'Chief Admission Officer'}
-                    </span>
-                    <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-mono font-semibold">
-                      Active Session ({adminSession?.role || 'Super Admin'})
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-cobalt-700 font-mono mt-0.5">
-                    ID: {adminSession?.adminId || currentUser?.email || DEFAULT_ADMIN_ID} · {adminSession?.desk || 'Central Committee'}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => setActiveAdminTab(activeAdminTab === 'officers' ? 'merit' : 'officers')}
-                  className="px-3.5 py-2 bg-gradient-to-r from-cobalt-700 to-cobalt-600 hover:from-cobalt-800 hover:to-cobalt-700 text-snow-50 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <KeyRound className="w-3.5 h-3.5 text-acid-400" />
-                  <span>{activeAdminTab === 'officers' ? 'Switch to Excel Import' : 'Edit OIC Credentials'}</span>
-                </button>
-                {onAdminLogout && (
-                  <button
-                    type="button"
-                    onClick={onAdminLogout}
-                    className="px-3.5 py-2 bg-gradient-to-r from-cobalt-800 to-cobalt-700 hover:from-rose-600 hover:to-rose-700 text-snow-50 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5 text-snow-50" />
-                    <span>Log Out</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3 text-xs text-amber-900">
-                <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0" />
-                <span>
-                  You are browsing in Review Mode. Sign in with your <strong>Admin or OIC ID & Password</strong> to publish Excel sheets and verify candidate documents.
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenLoginModal}
-                className="px-4 py-2 bg-gradient-to-r from-acid-400 to-acid-500 hover:from-acid-300 hover:to-acid-400 text-cobalt-950 font-bold rounded-lg text-xs shrink-0 whitespace-nowrap cursor-pointer"
-              >
-                Sign In with Admin / OIC Credentials
-              </button>
-            </div>
-          )}
-
           {/* Sub Navigation */}
           <div className="flex items-center gap-2 border-b border-cobalt-200 pb-3 flex-wrap">
             <button
